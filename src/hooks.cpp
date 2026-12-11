@@ -1,0 +1,464 @@
+// The station in the title: a new radio station appended to its list (a copy of the first station's settings with our
+// own name hash, unlocked), its sound replaced at the mixer by ours, and its now-playing text answered from Spotify.
+// Title functions and globals are found by byte signatures (sigs.h, made from the 1.0.2.1 build
+// with a disassembly script), so other builds are tried too; whatever is not found is left off, never guessed.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <objbase.h>
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <cstdio>
+#include <mutex>
+#include <string>
+#include <vector>
+#include "hooks.h"
+#include "radio.h"
+#include "log.h"
+#include "sigs.h"
+#include "wzspot.h"
+
+namespace
+{
+    // station object / settings / radio entity / submix fields (1.0.2.1)
+    const size_t StSettings = 0x360, StSlot = 0x61C, StSize = 0x660;
+    const size_t RdArray = 0x40, RdCount = 0x840, RdCap = 0x100;
+    const size_t SetFlags = 1, SetHash = 8, SetTracks = 0x3C, SetTrackBase = 0x40, SetTrack = 0xC;
+    const size_t SmxArray = 0x18, SmxStride = 0x820, SmxBufs = 0x670, SmxChannels = 0x7D0, Block = 256;
+
+    uint8_t* g_base;
+    uint8_t* g_text; size_t g_textSize;
+    void* g_station;                       // ours, once appended
+    std::atomic<int> g_injected{0};
+    uint32_t g_hash, g_srcHash;
+    std::wstring g_dir;
+
+    // found in the title
+    uint8_t** g_radioPtr;                  // &audRadioAudioEntity*
+    uint8_t** g_mixerPtr;                  // &mixer*
+    uint16_t* g_radioS;                    // Radio_S_%d submix ids by slot
+    using AllocFn = void*(__fastcall*)(size_t);
+    using CtorFn = void*(__fastcall*)(void*, void*);
+    using TrackOfFn = void*(__fastcall*)(void*);
+    AllocFn g_alloc; CtorFn g_ctor; TrackOfFn g_trackOf;
+
+    using AddListFn = void(__fastcall*)(void*, void*);
+    using PullFn = void(__fastcall*)(void*);
+    using TextFn = void(__fastcall*)(uint32_t*, void*);
+    using FindFn = void*(__fastcall*)(uint64_t*, uint32_t, uint8_t, uint64_t*);
+    using IconFn = void*(__fastcall*)(void*, uint32_t, uint64_t, uint32_t, float*);
+    AddListFn g_origAddList; PullFn g_origPull; TextFn g_origSong, g_origArtist; FindFn g_origFind; IconFn g_origIcon;
+
+    uint32_t Joaat(const char* s)
+    {
+        uint32_t h = 0;
+        for (; *s; s++) {
+            char c = *s; if (c >= 'A' && c <= 'Z') c += 32;
+            h += (uint8_t)c; h += h << 10; h ^= h >> 6;
+        }
+        h += h << 3; h ^= h >> 11; h += h << 15;
+        return h;
+    }
+
+    // ------------------------------------------------------------------------------------------- signatures
+    struct Pattern { std::vector<uint8_t> b; std::vector<bool> m; };
+    Pattern Parse(const char* s)
+    {
+        Pattern p;
+        while (*s) {
+            if (*s == ' ') { s++; continue; }
+            if (s[0] == '?') { p.b.push_back(0); p.m.push_back(false); s += s[1] == '?' ? 2 : 1; continue; }
+            p.b.push_back((uint8_t)strtoul(std::string(s, 2).c_str(), nullptr, 16)); p.m.push_back(true); s += 2;
+        }
+        return p;
+    }
+    std::vector<uint8_t*> Scan(const char* sig, size_t max = 4)
+    {
+        Pattern p = Parse(sig);
+        std::vector<uint8_t*> hits;
+        size_t n = p.b.size();
+        if (!n || g_textSize < n) return hits;
+        // the longest fixed run anchors the search
+        size_t best = 0, bestLen = 0;
+        for (size_t i = 0; i < n;) {
+            if (!p.m[i]) { i++; continue; }
+            size_t j = i; while (j < n && p.m[j]) j++;
+            if (j - i > bestLen) { best = i; bestLen = j - i; }
+            i = j;
+        }
+        const uint8_t* anchor = p.b.data() + best;
+        for (uint8_t* q = g_text + best; q + (n - best) <= g_text + g_textSize;) {
+            q = (uint8_t*)memchr(q, anchor[0], (g_text + g_textSize) - q);
+            if (!q || q + (n - best) > g_text + g_textSize) break;
+            if (!memcmp(q, anchor, bestLen)) {
+                uint8_t* s = q - best;
+                bool ok = true;
+                for (size_t k = 0; k < n && ok; k++) if (p.m[k] && s[k] != p.b[k]) ok = false;
+                if (ok) { hits.push_back(s); if (hits.size() > max) break; }
+            }
+            q++;
+        }
+        return hits;
+    }
+    uint8_t* Target(uint8_t* fn, const SigOp& op)     // a rip-relative operand's target / a call's destination
+    {
+        int32_t d; memcpy(&d, fn + op.insn + op.field, 4);
+        return fn + op.insn + op.len + d;
+    }
+    int32_t Field(uint8_t* fn, const SigOp& op) { int32_t d; memcpy(&d, fn + op.insn + op.field, 4); return d; }
+    uint8_t* One(const char* name, const char* sig)
+    {
+        auto h = Scan(sig);
+        if (h.size() != 1) { Log("sig %s: %zu matches, left off", name, h.size()); return nullptr; }
+        return h[0];
+    }
+
+    // ------------------------------------------------------------------------------------------- detours
+    uint8_t* g_near; size_t g_nearUsed;
+    uint8_t* NearAlloc(size_t n)
+    {
+        if (!g_near) {
+            SYSTEM_INFO si; GetSystemInfo(&si);
+            uintptr_t gran = si.dwAllocationGranularity;
+            for (uintptr_t a = ((uintptr_t)g_base - gran) & ~(gran - 1); a > (uintptr_t)g_base - 0x70000000u; a -= gran) {
+                g_near = (uint8_t*)VirtualAlloc((void*)a, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+                if (g_near) break;
+            }
+            if (!g_near) return nullptr;
+        }
+        if (g_nearUsed + n > 0x1000) return nullptr;
+        uint8_t* p = g_near + g_nearUsed; g_nearUsed += (n + 15) & ~15;
+        return p;
+    }
+    void AbsJmp(uint8_t* at, void* to)
+    {
+        at[0] = 0xFF; at[1] = 0x25; memset(at + 2, 0, 4);
+        uint64_t t = (uint64_t)to; memcpy(at + 6, &t, 8);
+    }
+    // `entry`: whole instructions with no relative operands, moved to the trampoline as they are
+    void* Detour(uint8_t* t, const uint8_t* entry, size_t n, void* fn, const char* name)
+    {
+        if (!t) return nullptr;
+        if (memcmp(t, entry, n)) { Log("hook %s: its first instructions differ, not hooked", name); return nullptr; }
+        uint8_t* relay = NearAlloc(14);
+        uint8_t* tramp = NearAlloc(n + 14);
+        if (!relay || !tramp) { Log("hook %s: no memory near the image", name); return nullptr; }
+        AbsJmp(relay, fn);
+        memcpy(tramp, t, n); AbsJmp(tramp + n, t + n);
+        DWORD old;
+        if (!VirtualProtect(t, n, PAGE_EXECUTE_READWRITE, &old)) { Log("hook %s: VirtualProtect %lu", name, GetLastError()); return nullptr; }
+        int32_t rel = (int32_t)((intptr_t)relay - (intptr_t)(t + 5));
+        uint8_t patch[16]; memset(patch, 0x90, sizeof patch);
+        patch[0] = 0xE9; memcpy(patch + 1, &rel, 4);
+        memcpy(t, patch, n);
+        VirtualProtect(t, n, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), t, n);
+        Log("hook %s at +0x%llx", name, (unsigned long long)(t - g_base));
+        return tramp;
+    }
+    const uint8_t Push3a[] = { 0x41, 0x57, 0x41, 0x56, 0x41, 0x55 };                 // push r15; push r14; push r13
+    const uint8_t EntryPull[] = { 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28 };  // push x4; sub rsp,0x28
+    const uint8_t EntryText[] = { 0x56, 0x57, 0x48, 0x83, 0xEC, 0x38 };              // push rsi; push rdi; sub rsp,0x38
+    const uint8_t EntryIcon[] = { 0x41, 0x56, 0x56, 0x57, 0x55, 0x53 };              // push r14, rsi, rdi, rbp, rbx
+
+    // ------------------------------------------------------------------------------------------- the station
+    void AddStation(uint8_t* radio)
+    {
+        int count = *(int*)(radio + RdCount);
+        void** arr = (void**)(radio + RdArray);
+        if (count <= 0 || count >= (int)RdCap) { Log("station: list has %d stations, nothing added", count); return; }
+        uint8_t* src = (uint8_t*)arr[0];
+        uint8_t* set = *(uint8_t**)(src + StSettings);
+        uint32_t tracks; memcpy(&tracks, set + SetTracks, 4);
+        if (tracks > 256) { Log("station: the source has %u track lists (unexpected), nothing added", tracks); return; }
+        size_t size = SetTrackBase + SetTrack * tracks;
+        uint8_t* copy = (uint8_t*)VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (!copy) return;
+        memcpy(copy, set, size);
+        uint32_t flags;
+        memcpy(&g_srcHash, set + SetHash, 4);
+        memcpy(copy + SetHash, &g_hash, 4);
+        memcpy(&flags, copy + SetFlags, 4);
+        flags &= ~0x3Cu;                    // unlocked, not hidden
+        memcpy(copy + SetFlags, &flags, 4);
+        void* st = g_alloc(StSize);
+        if (!st) { Log("station: allocation failed"); return; }
+        g_ctor(st, copy);
+        arr[count] = st;
+        *(int*)(radio + RdCount) = count + 1;
+        g_station = st;
+        Log("station: added 0x%08x (a copy of 0x%08x, %u track lists) as #%d", g_hash, g_srcHash, tracks, count);
+    }
+
+    void __fastcall HookAddList(void* radio, void* list)
+    {
+        g_origAddList(radio, list);
+        static bool once;
+        if (once) return;
+        once = true;
+        AddStation((uint8_t*)radio);
+    }
+
+    // ------------------------------------------------------------------------------------------- the sound
+    void __fastcall HookPull(void* submix)
+    {
+        g_origPull(submix);
+        uint8_t* st = (uint8_t*)g_station;
+        if (!st || !g_radioS || !g_mixerPtr) return;
+        int slot = *(volatile int*)(st + StSlot);
+        if (slot < 0 || slot > 7) return;
+        uint8_t* mixer = *g_mixerPtr;
+        if (!mixer) return;
+        uint16_t id = g_radioS[slot];
+        uint8_t* ours = *(uint8_t**)(mixer + SmxArray) + SmxStride * id;
+        if ((uint8_t*)submix != ours) return;
+        float** bufs = (float**)(ours + SmxBufs);
+        int ch = *(int*)(ours + SmxChannels);
+        if (ch < 2 || !bufs[0] || !bufs[1]) return;
+        static float inter[Block * 2];
+        radio::Render(inter, (int)Block);
+        for (size_t i = 0; i < Block; i++) { bufs[0][i] = inter[i * 2]; bufs[1][i] = inter[i * 2 + 1]; }
+        if (!g_injected.exchange(1)) Log("sound: first block written to Radio_S_%d (submix %u, %d channels)", slot, id, ch);
+    }
+
+    // ------------------------------------------------------------------------------------------- now playing
+    // the wheel shows a track's song / artist through text labels; ours are fresh labels for every Spotify track (the
+    // UI caches a label's text), answered by a stand-in text entry
+    struct FakeEntry { void** vt; const char* text; };
+    struct NowSlot { uint32_t song, artist; char songText[128], artistText[128]; FakeEntry songEntry, artistEntry; };
+    const int Slots = 8;
+    NowSlot g_now[Slots];
+    std::atomic<int> g_nowCur{-1};
+    std::atomic<int> g_textAsked{0};
+
+    void __fastcall FakeNop(void*) {}
+    bool __fastcall FakeFill(FakeEntry* self, uint8_t, uint8_t* out) { *(const char**)(out + 0x18) = self->text; return true; }
+    uint64_t __fastcall FakeZero(void*) { return 0; }
+    void* g_fakeVt[12] = { (void*)FakeNop, (void*)FakeFill, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero,
+                           (void*)FakeZero, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero };
+
+    // UTF-8 for the wheel: no '~' (markup), at most `cap` bytes, cut on a character boundary
+    void Clean(char* dst, size_t cap, const char* src)
+    {
+        size_t n = 0;
+        for (const char* s = src; *s && n + 1 < cap; s++) {
+            if (*s == '~') continue;
+            dst[n++] = *s;
+        }
+        while (n > 0 && ((uint8_t)dst[n - 1] & 0xC0) == 0x80) n--;               // a cut sequence's tail
+        if (n > 0 && ((uint8_t)dst[n - 1] & 0xC0) == 0xC0) n--;                  // its lead
+        dst[n] = 0;
+    }
+
+    void SetNow(const char* song, const char* artist)
+    {
+        static int serial;
+        int k = (g_nowCur.load() + 1 + Slots) % Slots;
+        NowSlot& s = g_now[k];
+        serial++;
+        char name[64];
+        snprintf(name, sizeof name, "spotify_np_song_%d", serial); s.song = Joaat(name);
+        snprintf(name, sizeof name, "spotify_np_artist_%d", serial); s.artist = Joaat(name);
+        Clean(s.songText, sizeof s.songText, song);
+        Clean(s.artistText, sizeof s.artistText, artist);
+        s.songEntry = { g_fakeVt, s.songText };
+        s.artistEntry = { g_fakeVt, s.artistText };
+        g_nowCur = k;
+    }
+
+    bool Ours(void* track)
+    {
+        if (!track || !g_station || !g_trackOf) return false;
+        return track == g_trackOf(g_station);
+    }
+
+    void __fastcall HookSong(uint32_t* out, void* track)
+    {
+        int k = g_nowCur.load();
+        if (k >= 0 && Ours(track)) { *out = g_now[k].song; if (!g_textAsked.exchange(1)) Log("text: the wheel asked for our song"); return; }
+        g_origSong(out, track);
+    }
+    void __fastcall HookArtist(uint32_t* out, void* track)
+    {
+        int k = g_nowCur.load();
+        if (k >= 0 && Ours(track)) { *out = g_now[k].artist; return; }
+        g_origArtist(out, track);
+    }
+    void* __fastcall HookFind(uint64_t* table, uint32_t label, uint8_t flag, uint64_t* keyOut)
+    {
+        if (g_nowCur.load() >= 0)
+            for (auto& s : g_now) {
+                if (s.song && label == s.song) return &s.songEntry;
+                if (s.artist && label == s.artist) return &s.artistEntry;
+            }
+        return g_origFind(table, label, flag, keyOut);
+    }
+
+    // ------------------------------------------------------------------------------------------- the icon (finding it)
+    // which image the wheel asks for each station is not known yet: log what it asks for (once per image), and if it
+    // asks by our station's own name hash, answer with the copied station's image
+    std::mutex g_iconLock;
+    std::vector<uint64_t> g_iconSeen;
+    void* __fastcall HookIcon(void* ctx, uint32_t use, uint64_t txd, uint32_t tex, float* rect)
+    {
+        void* r = g_origIcon(ctx, use, txd, tex, rect);
+        bool ours = g_srcHash && tex == g_hash;
+        if (ours && !r) r = g_origIcon(ctx, use, txd, g_srcHash, rect);
+        {
+            std::lock_guard<std::mutex> lk(g_iconLock);
+            uint64_t key = txd * 1000003ull ^ tex;
+            bool seen = false;
+            for (uint64_t k : g_iconSeen) if (k == key) { seen = true; break; }
+            if (!seen && g_iconSeen.size() < 400) {
+                g_iconSeen.push_back(key);
+                Log("icon: use %u txd 0x%016llx tex 0x%08x -> %s%s", use, (unsigned long long)txd, tex, r ? "found" : "MISSING",
+                    ours ? " (our station: the copied station's image)" : "");
+            }
+        }
+        return r;
+    }
+
+    DWORD WINAPI MediaWatch(LPVOID)
+    {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        wzspot_media_open(L"Spotify");
+        std::string lastT = "\x01", lastA;
+        char t[256], a[256], al[256]; int state = 0, art = 0;
+        for (;;) {
+            Sleep(500);
+            t[0] = a[0] = al[0] = 0;
+            bool has = wzspot_media_get(t, a, al, sizeof t, &state, &art) && t[0];
+            std::string T = has ? t : "Spotify", A = has ? a : "Nothing playing";
+            if (T != lastT || A != lastA) {
+                lastT = T; lastA = A;
+                SetNow(T.c_str(), A.c_str());
+                Log("now playing: %s - %s", A.c_str(), T.c_str());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------- finding the title
+    bool TextOf(uint8_t* b, uint8_t** text, size_t* size)
+    {
+        uint32_t pe; memcpy(&pe, b + 0x3C, 4);
+        uint16_t nsec, opt; memcpy(&nsec, b + pe + 6, 2); memcpy(&opt, b + pe + 0x14, 2);
+        uint8_t* sec = b + pe + 0x18 + opt;
+        for (int i = 0; i < nsec; i++, sec += 40) {
+            if (memcmp(sec, ".text", 6)) continue;
+            uint32_t vs, va; memcpy(&vs, sec + 8, 4); memcpy(&va, sec + 12, 4);
+            *text = b + va; *size = vs; return true;
+        }
+        return false;
+    }
+
+    // a big x64 PE image that is not the host itself (the title is ~180 MB; its preferred base first)
+    bool IsTitle(uint8_t* b)
+    {
+        if (b == (uint8_t*)GetModuleHandleW(nullptr)) return false;
+        MEMORY_BASIC_INFORMATION mi;
+        if (!VirtualQuery(b, &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+        if (b[0] != 'M' || b[1] != 'Z') return false;
+        uint32_t pe; memcpy(&pe, b + 0x3C, 4);
+        if (pe > 0x800 || memcmp(b + pe, "PE\0\0", 4)) return false;
+        uint16_t machine; uint32_t size; memcpy(&machine, b + pe + 4, 2); memcpy(&size, b + pe + 0x50, 4);
+        return machine == 0x8664 && size >= 0x4000000;
+    }
+
+    uint8_t* FindTitle(bool full)
+    {
+        if (IsTitle((uint8_t*)0x140000000ull)) return (uint8_t*)0x140000000ull;
+        if (!full) return nullptr;
+        MEMORY_BASIC_INFORMATION mi;
+        uint8_t* best = nullptr; uint32_t bestSize = 0;
+        for (uint8_t* p = nullptr; VirtualQuery(p, &mi, sizeof mi); p = (uint8_t*)mi.BaseAddress + mi.RegionSize) {
+            if (mi.State != MEM_COMMIT || mi.BaseAddress != mi.AllocationBase || mi.RegionSize < 0x1000) continue;
+            if (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) continue;
+            uint8_t* b = (uint8_t*)mi.BaseAddress;
+            if (!IsTitle(b)) continue;
+            uint32_t pe, size; memcpy(&pe, b + 0x3C, 4); memcpy(&size, b + pe + 0x50, 4);
+            if (size > bestSize) { best = b; bestSize = size; }
+        }
+        return best;
+    }
+
+    DWORD WINAPI Watch(LPVOID)
+    {
+        // the title is mapped after the mods load: look for it, wait for its code to be in place, find what we use
+        DWORD t0 = GetTickCount();
+        for (int k = 0; !(g_base = FindTitle(k % 50 == 0)); k++) {
+            if (GetTickCount() - t0 > 180000) { Log("title: not found in 3 minutes, no station"); return 0; }
+            Sleep(1);
+        }
+        if (!TextOf(g_base, &g_text, &g_textSize)) { Log("title: no .text section"); return 0; }
+        uint32_t pe, stamp; memcpy(&pe, g_base + 0x3C, 4); memcpy(&stamp, g_base + pe + 8, 4);
+        Log("title: found at %p (build stamp 0x%08x) after %lu ms", g_base, stamp, GetTickCount() - t0);
+        static HANDLE once = CreateMutexW(nullptr, FALSE, (L"Local\\spotify-radio-" + std::to_wstring(GetCurrentProcessId())).c_str());
+        if (GetLastError() == ERROR_ALREADY_EXISTS) { Log("a second copy of the mod in this process: left off"); return 0; }
+        radio::Start(g_dir.c_str());
+        uint8_t* addList = nullptr;
+        DWORD t1 = GetTickCount();
+        for (;;) {
+            auto h = Scan(SigAddList);
+            if (h.size() == 1) { addList = h[0]; break; }
+            if (GetTickCount() - t1 > 30000) { Log("sig AddList: not found (another build?), no station"); return 0; }
+            Sleep(20);
+        }
+        DWORD ts = GetTickCount();
+        g_alloc = (AllocFn)Target(addList, OpAddListAlloc);
+        g_ctor = (CtorFn)Target(addList, OpAddListCtor);
+        uint8_t* pull = One("PullInputs", SigPullInputs);
+        if (uint8_t* f = One("RadioIsOn", SigRadioIsOn)) g_radioPtr = (uint8_t**)Target(f, OpRadioIsOnRadio);
+        if (uint8_t* f = One("MixerSet", SigMixerSet)) g_mixerPtr = (uint8_t**)Target(f, OpMixerSetMixer);
+        if (uint8_t* f = One("RadioSubmix", SigRadioSubmix)) g_radioS = (uint16_t*)(Target(f, OpRadioSubmixBase) + Field(f, OpRadioSubmixS));
+        uint8_t *song = nullptr, *artist = nullptr;
+        for (uint8_t* f : Scan(SigTrackText)) {
+            const char* fmt = (const char*)Target(f, OpTrackTextFmt);
+            if (!memcmp(fmt, "%dS", 4)) song = f; else if (!memcmp(fmt, "%dA", 4)) artist = f;
+        }
+        if (!song || !artist) Log("sig TrackText: song %p artist %p, now-playing text left off", song, artist);
+        auto natives = Scan(SigTextNative);
+        if (!natives.empty()) g_trackOf = (TrackOfFn)Target(natives[0], OpTextNativeTrack);
+        uint8_t* find = nullptr;
+        if (uint8_t* f = One("GetText", SigGetText)) find = Target(f, OpGetTextFind);
+        uint8_t* icon = One("IconLookup", SigIconLookup);
+        Log("sigs: found in %lu ms (radio %p, mixer %p, Radio_S ids %p)", GetTickCount() - ts, g_radioPtr, g_mixerPtr, g_radioS);
+        if (g_radioPtr && *g_radioPtr) Log("title: radio already started, the station will not be in the list");
+
+        if (pull && g_mixerPtr && g_radioS) g_origPull = (PullFn)Detour(pull, EntryPull, sizeof EntryPull, (void*)HookPull, "PullInputs");
+        if (g_origPull) g_origAddList = (AddListFn)Detour(addList, Push3a, sizeof Push3a, (void*)HookAddList, "AddStationsFromList");
+        if (g_origAddList && song && artist && g_trackOf && find) {
+            SetNow("Spotify", "Nothing playing");
+            g_origFind = (FindFn)Detour(find, Push3a, sizeof Push3a, (void*)HookFind, "FindTextEntry");
+            if (g_origFind) {
+                g_origSong = (TextFn)Detour(song, EntryText, sizeof EntryText, (void*)HookSong, "SongText");
+                g_origArtist = (TextFn)Detour(artist, EntryText, sizeof EntryText, (void*)HookArtist, "ArtistText");
+                if (HANDLE h = CreateThread(nullptr, 0, MediaWatch, nullptr, 0, nullptr)) CloseHandle(h);
+            }
+        }
+        if (g_origAddList && icon) g_origIcon = (IconFn)Detour(icon, EntryIcon, sizeof EntryIcon, (void*)HookIcon, "IconLookup");
+
+        // tuned in / out: duck Spotify on the speakers while the station plays
+        int last = -2;
+        for (;;) {
+            Sleep(100);
+            uint8_t* st = (uint8_t*)g_station;
+            int slot = st ? *(volatile int*)(st + StSlot) : -1;
+            if (slot != last) {
+                if (st) Log("station: slot %d", slot);
+                radio::SetListening(slot >= 0);
+                last = slot;
+            }
+        }
+    }
+}
+
+namespace hooks
+{
+    void Start(const wchar_t* dir)
+    {
+        g_dir = dir;
+        g_hash = Joaat("radio_spotify");
+        if (HANDLE t = CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr)) CloseHandle(t);
+    }
+}

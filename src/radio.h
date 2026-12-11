@@ -1,0 +1,17 @@
+// The Spotify station's sound: the user's own Spotify desktop app captured by per-process loopback (its own speakers
+// ducked while the station is wanted), with the trunk rattle mixed in on its bass. 48 kHz stereo float.
+#pragma once
+
+namespace radio
+{
+    // starts the capture (Spotify.exe, looked for every second) and loads the rattle beside the module
+    bool Start(const wchar_t* folder);
+    void Stop();
+    // whether the station is being listened to: ducks Spotify's own output while on, gives it back when off
+    void SetListening(bool on);
+    // frames of 48 kHz stereo float into out: Spotify + rattle; silence where the capture had nothing
+    void Render(float* out, int frames);
+    // status for the log: bit0 app running, bit1 capture live, bit2 sound in the last second
+    int Status();
+    void SetRattle(bool on);
+}
