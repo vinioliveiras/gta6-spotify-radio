@@ -38,10 +38,10 @@ On the first start the mod writes `mods\spotify-radio.ini`. Changes apply within
 
 | Section | Key | Default | What it does |
 |---|---|---|---|
-| `[station]` | `volume` | `1.5` | Loudness of the station in the car (1 = as Spotify plays it). Peaks are rounded off, never clipped. |
+| `[station]` | `volume` | `1.2` | Loudness of the station in the car (1 = as Spotify plays it). Peaks are rounded off, never clipped. |
 | `[eq]` | `on`, `preamp`, `60` … `15000` | flat | The station's own 6-band equalizer (dB, -12 to 12), applied before the rattle listens. |
 | `[rattle]` | `on` | `1` | The trunk rattle on/off. |
-| `[rattle]` | `level` | `1.6` | How loud the rattle is. |
+| `[rattle]` | `level` | `2.4` | How loud the rattle is. |
 | `[rattle]` | `hit` | `0.3` | How strong a bass hit must be to shake the trunk (lower = more sensitive). |
 | `[rattle]` | `adaptive` | `1` | 1: follow the beats relative to the song's own bass. 0: fixed levels (older behaviour). |
 

@@ -19,7 +19,7 @@ namespace radio
     static Eq g_eq;
     static std::atomic<bool> g_started{false}, g_listening{false}, g_rattleOn{true}, g_rattleForced{false};
     static std::wstring g_ini;
-    static std::atomic<float> g_volume{1.5f};
+    static std::atomic<float> g_volume{1.2f};
     static std::atomic<bool> g_playPause{true};
     static HANDLE g_iniThread;
     static std::atomic<bool> g_stop{false};
@@ -30,7 +30,7 @@ namespace radio
         "[station]\r\n"
         "; The station's loudness in the car (music and rattle): 1 = as Spotify plays it, 2 = twice as loud. Peaks are\r\n"
         "; rounded off softly instead of clipping.\r\n"
-        "volume=1.5\r\n"
+        "volume=1.2\r\n"
         "; 1: Spotify plays when you tune in the station and pauses when you turn the radio off, change station or\r\n"
         "; leave the car. 0: Spotify keeps playing as it is.\r\n"
         "playpause=1\r\n"
@@ -50,7 +50,7 @@ namespace radio
         "[rattle]\r\n"
         "on=1\r\n"
         "; how loud the trunk metal is against the bass that drives it\r\n"
-        "level=1.6\r\n"
+        "level=2.4\r\n"
         "; how strong a bass hit must be to rattle (0 to 1; higher = only the hard kicks)\r\n"
         "hit=0.3\r\n"
 
@@ -77,10 +77,10 @@ namespace radio
         const wchar_t* keys[EqSettings::Bands] = { L"60", L"150", L"400", L"1000", L"2400", L"15000" };
         for (int i = 0; i < EqSettings::Bands; i++) s.gainDb[i] = IniFloat(L"eq", keys[i], 0, -12, 12);
         g_eq.Set(s, (float)WZSPOT_RATE);
-        g_volume = IniFloat(L"station", L"volume", 1.5f, 0, 4);
+        g_volume = IniFloat(L"station", L"volume", 1.2f, 0, 4);
         g_playPause = IniFloat(L"station", L"playpause", 1, 0, 1) >= 0.5f;
         g_rattleOn = IniFloat(L"rattle", L"on", 1, 0, 1) >= 0.5f;
-        g_rattle.recordedLevel = IniFloat(L"rattle", L"level", 1.6f, 0, 4);
+        g_rattle.recordedLevel = IniFloat(L"rattle", L"level", 2.4f, 0, 4);
         g_rattle.hitAt = IniFloat(L"rattle", L"hit", 0.3f, 0.05f, 1);
         g_rattle.rearmAt = g_rattle.hitAt * 0.5f;
         g_rattle.adaptive = IniFloat(L"rattle", L"adaptive", 1, 0, 1) >= 0.5f;
