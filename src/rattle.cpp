@@ -181,6 +181,7 @@ void Rattle::Process(float* data, int frames, int channels)
             // short low thump is a few times weaker than the kicks, even where it stands out of a quiet part
             peakB = a > peakB ? a : std::max(peakB * kPeakB, peakFloor);
             big = a >= peakShare * peakB;
+            rawA = a;
             pow40 += (low * low - pow40) * kPow40;
             // a kick holds its low end for tens of ms; a voice's plosive or an effect's thump is gone in ~10 ms. 50 ms
             // after a hit, the bass must still be there, or the hit is cut short
@@ -216,8 +217,11 @@ void Rattle::Process(float* data, int frames, int channels)
         slow += (a - slow) * kSlow;
         float gc = std::clamp(g, 0.0f, 1.0f);
         peak = std::max(peak, gc);
-        if (gc < rearmAt || fast < slow * rearmRatio) armed = true;
-        if (armed && big && gc >= hitAt && fast > slow * onsetRatio && sinceHit >= minGap) { armed = false; Hit(); hits++; }
+        // adaptive: a new hit must rise well out of the lowest bass since the last one (a kick over a bass line does; a
+        // long 808 that wobbles or glides does not: one note, one rattle)
+        minSince = std::min(minSince, rawA);
+        if ((gc < rearmAt || fast < slow * rearmRatio) && (!adaptive || rawA >= 2.5f * minSince)) armed = true;
+        if (armed && big && gc >= hitAt && fast > slow * onsetRatio && sinceHit >= minGap) { armed = false; hitRaw = rawA; minSince = rawA; Hit(); hits++; }
         else if (!adaptive && gc >= hitAt && sinceHit >= minGap && !Playing()) { Hit(); hits++; }     // a slow swell: it starts
         else if (live > (adaptive ? 0.25f : 0.01f)) Loop();                  // a long bass note: the buzz goes on
         if (adaptive && sinceHit > 0.03f && live < 0.2f && gf_prev <= 0.15f)                     // the bass is gone: the metal stops
