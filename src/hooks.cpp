@@ -238,6 +238,11 @@ namespace
     void* g_fakeVt[12] = { (void*)FakeNop, (void*)FakeFill, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero,
                            (void*)FakeZero, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero };
 
+    // the station's own name on the wheel
+    uint32_t g_nameLabel;
+    const char g_nameText[] = "Spotify";
+    FakeEntry g_nameEntry = { g_fakeVt, g_nameText };
+
     // UTF-8 for the wheel: no '~' (markup), at most `cap` bytes, cut on a character boundary
     void Clean(char* dst, size_t cap, const char* src)
     {
@@ -287,12 +292,36 @@ namespace
     }
     void* __fastcall HookFind(uint64_t* table, uint32_t label, uint8_t flag, uint64_t* keyOut)
     {
+        if (g_nameLabel && label == g_nameLabel) return &g_nameEntry;
         if (g_nowCur.load() >= 0)
             for (auto& s : g_now) {
                 if (s.song && label == s.song) return &s.songEntry;
                 if (s.artist && label == s.artist) return &s.artistEntry;
             }
         return g_origFind(table, label, flag, keyOut);
+    }
+
+    // ------------------------------------------------------------------------------------------- station info
+    // the wheel gets a station's display name and icon (texture dictionary + texture) from a table filled from the
+    // radio station data file (g_radio+0x08 entries of 0x18 bytes, u16 count at +0x10), searched by name hash. Ours is
+    // not in it: the lookup is answered here instead (it replaces the title's small search function).
+    struct StationInfo { uint32_t name, display; uint64_t txd; uint32_t tex; };
+    std::atomic<int> g_infoAsked{0};
+    void __fastcall InfoLookup(uint32_t hash, StationInfo* out)
+    {
+        uint8_t* radio = g_radioPtr ? *g_radioPtr : nullptr;
+        StationInfo* table = radio ? *(StationInfo**)(radio + 8) : nullptr;
+        uint16_t count = radio ? *(uint16_t*)(radio + 0x10) : 0;
+        bool ours = hash == g_hash;
+        for (uint16_t i = 0; table && i < count; i++)
+            if (table[i].name == (ours ? g_srcHash : hash)) {
+                *out = table[i];
+                if (ours) { out->name = g_hash; out->display = g_nameLabel; out->txd = 0; out->tex = 0; }
+                if (ours && !g_infoAsked.exchange(1)) Log("info: the wheel asked for our station's name and icon");
+                return;
+            }
+        if (ours) { out->name = g_hash; out->display = g_nameLabel; out->txd = 0; out->tex = 0; return; }
+        out->display = 0xA4CB4487;                // (the title's answer for an unknown station)
     }
 
     // ------------------------------------------------------------------------------------------- the icon (finding it)
@@ -436,6 +465,22 @@ namespace
                 if (HANDLE h = CreateThread(nullptr, 0, MediaWatch, nullptr, 0, nullptr)) CloseHandle(h);
             }
         }
+        if (g_origFind) {
+            auto inner = Scan(SigStationInfo);
+            if (inner.size() == 1 && g_radioPtr) {
+                uint8_t* t = inner[0];
+                uint8_t* relay = NearAlloc(14);
+                DWORD old;
+                if (relay && VirtualProtect(t, 5, PAGE_EXECUTE_READWRITE, &old)) {
+                    AbsJmp(relay, (void*)InfoLookup);
+                    int32_t rel = (int32_t)((intptr_t)relay - (intptr_t)(t + 5));
+                    t[0] = 0xE9; memcpy(t + 1, &rel, 4);
+                    VirtualProtect(t, 5, old, &old);
+                    FlushInstructionCache(GetCurrentProcess(), t, 5);
+                    Log("hook StationInfo at +0x%llx", (unsigned long long)(t - g_base));
+                }
+            } else Log("sig StationInfo: %zu matches, station name left off", inner.size());
+        }
         if (g_origAddList && icon) g_origIcon = (IconFn)Detour(icon, EntryIcon, sizeof EntryIcon, (void*)HookIcon, "IconLookup");
 
         // tuned in / out: duck Spotify on the speakers while the station plays
@@ -470,6 +515,7 @@ namespace hooks
     {
         g_dir = dir;
         g_hash = Joaat("radio_spotify");
+        g_nameLabel = Joaat("spotify_radio_station_name");
         if (HANDLE t = CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr)) CloseHandle(t);
     }
 }

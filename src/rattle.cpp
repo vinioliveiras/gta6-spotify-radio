@@ -88,6 +88,8 @@ void Rattle::Setup(float sampleRate)
     kMean = 1.0f - expf(-1.0f / (2.5f * rate));          // the bass's average over ~2.5 s
     kMeanWarm = 1.0f - expf(-1.0f / (0.25f * rate));
     kShare = 1.0f - expf(-1.0f / (0.3f * rate));
+    kPeakB = expf(-1.0f / (20.0f * rate));
+    kPow40 = 1.0f - expf(-1.0f / (0.04f * rate));
     kPow = 1.0f - expf(-1.0f / (0.012f * rate));       // bass power over ~12 ms
     kHold = expf(-1.0f / (0.025f * rate));               // a bass cycle held (25 ms)
     step = clipRate / rate;
@@ -95,6 +97,7 @@ void Rattle::Setup(float sampleRate)
 
 void Rattle::Hit()
 {
+    checked = false;
     Start((float)clipStart);
     sinceHit = 0.0f;
 }
@@ -174,6 +177,17 @@ void Rattle::Process(float* data, int frames, int channels)
             // of any lowpass, a kick or a bass note stays there for tens of ms
             pow2 += (low * low - pow2) * kPow;
             a = sqrtf(2.0f * pow2);
+            // the song's loud bass over the last ~20 s: a hit must reach a good part of it. A voice's or a snare's
+            // short low thump is a few times weaker than the kicks, even where it stands out of a quiet part
+            peakB = a > peakB ? a : std::max(peakB * kPeakB, peakFloor);
+            big = a >= peakShare * peakB;
+            pow40 += (low * low - pow40) * kPow40;
+            // a kick holds its low end for tens of ms; a voice's plosive or an effect's thump is gone in ~10 ms. 50 ms
+            // after a hit, the bass must still be there, or the hit is cut short
+            if (!checked && sinceHit >= 0.05f) {
+                checked = true;
+                if (sqrtf(2.0f * pow40) < 0.6f * peakShare * peakB) for (int k = 0; k < Voices; k++) if (vOn[k]) vFade[k] = true;
+            }
         }
         lowS += (a - lowS) * kShare;
         allS += (fabsf(mono) - allS) * kShare;
@@ -203,7 +217,7 @@ void Rattle::Process(float* data, int frames, int channels)
         float gc = std::clamp(g, 0.0f, 1.0f);
         peak = std::max(peak, gc);
         if (gc < rearmAt || fast < slow * rearmRatio) armed = true;
-        if (armed && gc >= hitAt && fast > slow * onsetRatio && sinceHit >= minGap) { armed = false; Hit(); hits++; }
+        if (armed && big && gc >= hitAt && fast > slow * onsetRatio && sinceHit >= minGap) { armed = false; Hit(); hits++; }
         else if (!adaptive && gc >= hitAt && sinceHit >= minGap && !Playing()) { Hit(); hits++; }     // a slow swell: it starts
         else if (live > (adaptive ? 0.25f : 0.01f)) Loop();                  // a long bass note: the buzz goes on
         if (adaptive && sinceHit > 0.03f && live < 0.2f && gf_prev <= 0.15f)                     // the bass is gone: the metal stops

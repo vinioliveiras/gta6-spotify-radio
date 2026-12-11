@@ -27,6 +27,7 @@ public:
     // the bass's share of the whole sound over the last ~0.3 s: under shareFrom there is no bass to shake (a break, vocals,
     // a quiet hum lifted by the normalisation), full rattle from shareFull
     float shareFrom = 0.12f, shareFull = 0.25f;
+    float peakShare = 0.35f, peakFloor = 0.03f;   // a hit reaches this share of the song's loud bass (raw level)
     float transientScale = 0.5f, sustainShare = 0.3f;
     int hits = 0;                    // (tests)
     float Live() const { return live; }
@@ -38,7 +39,8 @@ private:
     float step = 1.0f;
 
     float rate = 48000.0f;
-    float gf_prev = 0, kLiveFast = 0, low = 0, low1 = 0, low2 = 0, kLow3 = 0, pow2 = 0, kPow = 0, env = 0, fast = 0, slow = 0, live = 0, hot = 0, mean = 0;
+    float peakB = 0.12f, kPeakB = 0;   /* starts at a typical loud bass, so a song that opens with a voice does not rattle */ 
+    float pow40 = 0, kPow40 = 0; bool checked = true; bool big = true; float gf_prev = 0, kLiveFast = 0, low = 0, low1 = 0, low2 = 0, kLow3 = 0, pow2 = 0, kPow = 0, env = 0, fast = 0, slow = 0, live = 0, hot = 0, mean = 0;
     float kLow = 0, kUp = 0, kDown = 0, kFastDown = 0, kSlow = 0, kLive = 0, kLiveDown = 0, kHot = 0, kMean = 0, kMeanWarm = 0, kHold = 0, hold = 0, kShare = 0, lowS = 0, allS = 0, fadeStep = 0, warm = 0;
     bool armed = true;
     float sinceHit = 10.0f, shake = 0.0f;
