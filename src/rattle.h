@@ -28,7 +28,7 @@ public:
     // a quiet hum lifted by the normalisation), full rattle from shareFull
     float shareFrom = 0.12f, shareFull = 0.25f;
     float peakShare = 0.35f, peakFloor = 0.03f;   // a hit reaches this share of the song's loud bass (raw level)
-    float transientScale = 0.5f, sustainShare = 0.3f;
+    float transientScale = 0.5f, sustainShare = 0.8f;
     int hits = 0;                    // (tests)
     float Live() const { return live; }
 
