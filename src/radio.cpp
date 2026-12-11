@@ -20,6 +20,7 @@ namespace radio
     static std::atomic<bool> g_started{false}, g_listening{false}, g_rattleOn{true}, g_rattleForced{false};
     static std::wstring g_ini;
     static std::atomic<float> g_volume{1.5f};
+    static std::atomic<bool> g_playPause{true};
     static HANDLE g_iniThread;
     static std::atomic<bool> g_stop{false};
 
@@ -30,6 +31,9 @@ namespace radio
         "; The station's loudness in the car (music and rattle): 1 = as Spotify plays it, 2 = twice as loud. Peaks are\r\n"
         "; rounded off softly instead of clipping.\r\n"
         "volume=1.5\r\n"
+        "; 1: Spotify plays when you tune in the station and pauses when you turn the radio off, change station or\r\n"
+        "; leave the car. 0: Spotify keeps playing as it is.\r\n"
+        "playpause=1\r\n"
         "\r\n"
         "[eq]\r\n"
         "; The station's own equalizer, on the music BEFORE the trunk rattle listens for the bass.\r\n"
@@ -74,6 +78,7 @@ namespace radio
         for (int i = 0; i < EqSettings::Bands; i++) s.gainDb[i] = IniFloat(L"eq", keys[i], 0, -12, 12);
         g_eq.Set(s, (float)WZSPOT_RATE);
         g_volume = IniFloat(L"station", L"volume", 1.5f, 0, 4);
+        g_playPause = IniFloat(L"station", L"playpause", 1, 0, 1) >= 0.5f;
         g_rattleOn = IniFloat(L"rattle", L"on", 1, 0, 1) >= 0.5f;
         g_rattle.recordedLevel = IniFloat(L"rattle", L"level", 1.6f, 0, 4);
         g_rattle.hitAt = IniFloat(L"rattle", L"hit", 0.3f, 0.05f, 1);
@@ -140,6 +145,8 @@ namespace radio
         wzspot_silence(on ? 1 : 0, 2);
         Log("station %s", on ? "tuned in: Spotify ducked on the speakers" : "left: Spotify's volume given back");
     }
+
+    bool PlayPause() { return g_playPause; }
 
     void SetRattle(bool on) { g_rattleForced = !on; }
 

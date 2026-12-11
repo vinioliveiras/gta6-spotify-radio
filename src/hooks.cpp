@@ -439,7 +439,8 @@ namespace
         if (g_origAddList && icon) g_origIcon = (IconFn)Detour(icon, EntryIcon, sizeof EntryIcon, (void*)HookIcon, "IconLookup");
 
         // tuned in / out: duck Spotify on the speakers while the station plays
-        int last = -2;
+        int last = -2, applied = -1;
+        DWORD changed = 0;
         for (;;) {
             Sleep(100);
             uint8_t* st = (uint8_t*)g_station;
@@ -448,6 +449,16 @@ namespace
                 if (st) Log("station: slot %d", slot);
                 radio::SetListening(slot >= 0);
                 last = slot;
+                changed = GetTickCount();
+            }
+            // the radio's on/off (and changing station, leaving the car) plays / pauses Spotify, once the choice has
+            // held for 0.4 s (scrolling through the wheel passes over the station); nothing before the first tune-in
+            int want = slot >= 0 ? 1 : 0;
+            if (st && want != applied && (applied >= 0 || want) && GetTickCount() - changed >= 400 && radio::PlayPause()) {
+                wzspot_media_open(L"Spotify");
+                wzspot_media_cmd(want ? 1 : 2);
+                Log("spotify: %s", want ? "play" : "pause");
+                applied = want;
             }
         }
     }
