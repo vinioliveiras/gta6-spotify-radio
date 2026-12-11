@@ -1,11 +1,13 @@
-// The station's icon on the wheel: a 256x256 RGBA texture of the title's own kind, filled through the title's lock /
-// unlock (VODKA uploads a texture at its Unmap), registered in the title's texture dictionary store under our own
-// dictionary, the way the title registers its QR code texture. The station info lookup then names it.
-// Addresses are of the 1.0.2.1 build only (checked by its stamp): elsewhere the icon stays empty.
+// The station's icon on the wheel, the way c4k3ss's GTA-VI-Spotify-Radio (MIT) does it: our station's info row names
+// the icon of a station that is not on the wheel ("The Vault"); once the wheel has streamed that icon in, its texture
+// slot gets a texture of ours, made with the title's texture factory over a buffer of ours holding linear 256x256
+// RGBA8 pixels (VODKA reads them when the texture's view is made). Each album cover gets its own texture, and the
+// shown texture's view is pointed at the cover's descriptor record. Addresses are of the 1.0.2.1 build only.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <wincodec.h>
+#include <intrin.h>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -18,44 +20,124 @@
 namespace
 {
     const int Size = 256;
+    const size_t Pixels = (size_t)Size * Size * 4;
+    const uintptr_t FnTlsInit = 0x55DB994, GTlsIndex = 0x6E08B2C, FnCreate = 0x5204E60, GSlots = 0x9C3E108, FnLookup = 0x4F66960;
+    const uint8_t Desc[16] = { 0x00, 0x01, 0x00, 0x01, 0x01, 0x00, 0x01, 0x1C, 0x00, 0x00, 0x01, 0x00, 0x40, 0x00, 0x00, 0x00 };
+    const size_t Spare = 256;                  // every buffer handed to the title: room past what it is known to use
+
     uint8_t* g_base;
-    void* g_tex;
-    std::atomic<bool> g_ready{false};
+    std::atomic<bool> g_on{false};
+    uint8_t* g_iconBuf;                        // the logo's pixels
+    uintptr_t g_iconTex, g_iconRecord, g_shownTex, g_slotEntry, g_oldTex;
+    std::vector<uintptr_t> g_ours;
+
+    struct Cover { uint64_t hash; uint8_t* buf; uintptr_t tex; uint64_t used; };
+    std::vector<Cover> g_covers;
+    const size_t MaxCovers = 32;
+    uint64_t g_uses;
     std::mutex g_lock;
-    std::vector<uint8_t> g_pending;            // RGBA, Size*Size*4, waiting for a title thread
-    std::atomic<bool> g_hasPending{false};
+    bool g_want; bool g_wantLogo; uint64_t g_wantHash; std::vector<uint8_t> g_wantPx;
+    DWORD g_lastArt;
 
-    template <class F> F At(uintptr_t rva) { return (F)(g_base + rva); }
+    uint64_t Q(uintptr_t a) { uint64_t v; memcpy(&v, (void*)a, 8); return v; }
+    bool Ours(uintptr_t t) { for (auto x : g_ours) if (x == t) return true; return false; }
 
-    bool Upload(const uint8_t* rgba)
+    void TlsReady()
     {
-        alignas(16) uint8_t lock[64] = {};
-        *(void**)(lock + 0x30) = g_tex;
-        *(uint32_t*)(lock + 0x38) = 0;
-        lock[0x3C] = 2;                         // write
-        auto texLock = At<bool(__fastcall*)(void*)>(0x5121690);
-        auto texUnlock = At<void(__fastcall*)(void*)>(0x4E8ABE0);
-        if (!texLock(lock)) return false;
-        uint8_t* dst = *(uint8_t**)lock;
-        uint32_t pitch = *(uint32_t*)(lock + 8);
-        if (dst && pitch >= Size * 4)
-            for (int y = 0; y < Size; y++) memcpy(dst + (size_t)y * pitch, rgba + (size_t)y * Size * 4, Size * 4);
-        texUnlock(lock);
-        return dst != nullptr;
+        static thread_local bool done;
+        if (done) return;
+        done = true;
+        uintptr_t array = __readgsqword(0x58);
+        uint32_t idx = *(uint32_t*)(g_base + GTlsIndex);
+        uintptr_t block = Q(array + 8ull * idx);
+        if (!block || *(uint8_t*)(block + 8) == 0) {
+            auto init = (uintptr_t(__fastcall*)())(g_base + FnTlsInit);
+            uintptr_t b = init();
+            Log("icon: title TLS block made for our thread (%p)", (void*)b);
+        }
+    }
+
+    uintptr_t VaultEntry()
+    {
+        auto lookup = (uintptr_t(__fastcall*)(uint64_t))(g_base + FnLookup);
+        uintptr_t slot = lookup(icon::VaultKey);
+        if (!slot) return 0;
+        uint64_t idx = Q(slot) >> 48;
+        uintptr_t slots = Q((uintptr_t)(g_base + GSlots));
+        if (!idx || !slots) return 0;
+        uintptr_t e = slots + 16 * idx;
+        return Q(e) ? e : 0;
+    }
+
+    uintptr_t CreateOver(uint8_t* buf)
+    {
+        alignas(16) uint8_t desc[Spare] = {}, placement[Spare] = {}, clear[Spare] = {};
+        memcpy(desc, Desc, sizeof Desc);
+        uint64_t p = (uint64_t)buf, n = Pixels;
+        memcpy(placement + 0x10, &p, 8); memcpy(placement + 0x18, &n, 8);
+        using CreateFn = uint64_t(__fastcall*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+        uint64_t t = ((CreateFn)(g_base + FnCreate))(icon::VaultKey, (uint64_t)desc, 1, 2, (uint64_t)placement, 8, 0, (uint64_t)clear, 0, 0);
+        if (t) g_ours.push_back((uintptr_t)t);
+        return (uintptr_t)t;
+    }
+
+    uintptr_t ViewRecord(uintptr_t tex)
+    {
+        if (!tex) return 0;
+        uintptr_t view = Q(tex + 0x28);
+        return view ? Q(view + 0x18) : 0;
+    }
+
+    bool Retarget(uintptr_t view, uintptr_t record)
+    {
+        if (!view || !record || Q(view + 0x18) == record) return false;
+        memcpy((void*)(view + 0x18), &record, 8);
+        return true;
+    }
+
+    // a waiting cover (or the logo again) becomes the shown texture
+    void Art()
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        if (!g_want || GetTickCount() - g_lastArt < 250) return;
+        g_want = false;
+        g_lastArt = GetTickCount();
+        if (g_wantLogo) { g_shownTex = g_iconTex; Log("icon: the Spotify logo"); return; }
+        uint64_t now = ++g_uses;
+        for (auto& c : g_covers)
+            if (c.tex && c.hash == g_wantHash) { c.used = now; g_shownTex = c.tex; Log("icon: cover (kept)"); return; }
+        size_t slot;
+        if (g_covers.size() < MaxCovers) {
+            uint8_t* buf = (uint8_t*)VirtualAlloc(nullptr, 0x40000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if (!buf) return;
+            g_covers.push_back({ 0, buf, 0, 0 });
+            slot = g_covers.size() - 1;
+        } else {
+            slot = SIZE_MAX; uint64_t best = UINT64_MAX;
+            for (size_t i = 0; i < g_covers.size(); i++)
+                if (g_covers[i].tex != g_shownTex && g_covers[i].used < best) { best = g_covers[i].used; slot = i; }
+            if (slot == SIZE_MAX) return;
+        }
+        Cover& c = g_covers[slot];
+        c.hash = 0; c.tex = 0;
+        memcpy(c.buf, g_wantPx.data(), Pixels);
+        uintptr_t t = CreateOver(c.buf);
+        if (!t || !ViewRecord(t)) { Log("icon: the cover's texture is not ready"); return; }
+        c = { g_wantHash, c.buf, t, now };
+        g_shownTex = t;
+        Log("icon: cover -> texture %p", (void*)t);
     }
 }
 
 namespace icon
 {
-    const uint64_t Txd = 0x8FAEBC7D701390E4ull;  // h64("spotify_radio_txd")
-    const uint32_t Tex = 0x643C5E8Au;            // joaat("spotify_logo")
+    const uint64_t VaultKey = 0x718DC4E912037335ull;
 
-    bool Ready() { return g_ready; }
+    bool Ready() { return g_on; }
 
-    // the Spotify mark, drawn: a green disc with three curved black bars (4x4 supersampled edges)
     std::vector<uint8_t> Logo()
     {
-        std::vector<uint8_t> px((size_t)Size * Size * 4);
+        std::vector<uint8_t> px(Pixels);
         const float cx = 128, cy = 128, r = 122, ax = 128, ay = 330;
         const float R[3] = { 245, 203, 166 }, T[3] = { 14, 12, 10 }, W[3] = { 80, 68, 54 };
         for (int y = 0; y < Size; y++)
@@ -70,23 +152,19 @@ namespace icon
                         for (int k = 0; k < 3; k++) {
                             float ex = fabsf(fx - ax);
                             if (fabsf(d - R[k]) <= T[k] && ex <= W[k]) { bar += 1; break; }
-                            // round ends
                             float yk = ay - sqrtf(std::max(0.0f, R[k] * R[k] - W[k] * W[k]));
                             float ex2 = fx - (fx < ax ? ax - W[k] : ax + W[k]), ey2 = fy - yk;
                             if (ex > W[k] && ex2 * ex2 + ey2 * ey2 <= T[k] * T[k]) { bar += 1; break; }
                         }
                     }
-                float a = disc / 16, b = bar / 16;
-                float g = a - b;                       // green part
+                float a = disc / 16, g = a - bar / 16;
                 uint8_t* p = &px[((size_t)y * Size + x) * 4];
-                // premultiplied: black bars, green disc
                 p[0] = (uint8_t)(30 * g + 0.5f); p[1] = (uint8_t)(215 * g + 0.5f); p[2] = (uint8_t)(96 * g + 0.5f);
                 p[3] = (uint8_t)(255 * a + 0.5f);
             }
         return px;
     }
 
-    // an encoded picture (JPEG/PNG...) -> Size x Size RGBA, cropped to a square. COM must be initialised.
     bool Decode(const uint8_t* data, size_t n, std::vector<uint8_t>& out)
     {
         IWICImagingFactory* f = nullptr; IWICStream* s = nullptr; IWICBitmapDecoder* d = nullptr;
@@ -104,7 +182,7 @@ namespace icon
                 SUCCEEDED(f->CreateBitmapScaler(&sc)) && SUCCEEDED(sc->Initialize(clip, Size, Size, WICBitmapInterpolationModeFant)) &&
                 SUCCEEDED(f->CreateFormatConverter(&cv)) &&
                 SUCCEEDED(cv->Initialize(sc, GUID_WICPixelFormat32bppPRGBA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) {
-                out.resize((size_t)Size * Size * 4);
+                out.resize(Pixels);
                 ok = SUCCEEDED(cv->CopyPixels(nullptr, Size * 4, (UINT)out.size(), out.data()));
             }
         }
@@ -113,80 +191,55 @@ namespace icon
         return ok;
     }
 
-    void Set(std::vector<uint8_t> rgba)
+    void Set(std::vector<uint8_t> rgba, bool logo)
     {
-        if (rgba.size() != (size_t)Size * Size * 4) return;
+        if (!logo && rgba.size() != Pixels) return;
+        uint64_t h = 1469598103934665603ull;                       // FNV-1a of the pixels
+        for (size_t i = 0; i < rgba.size(); i += 61) { h ^= rgba[i]; h *= 1099511628211ull; }
         std::lock_guard<std::mutex> lk(g_lock);
-        g_pending = std::move(rgba);
-        g_hasPending = true;
+        g_want = true; g_wantLogo = logo; g_wantHash = h; g_wantPx = std::move(rgba);
     }
 
-    // on a title thread: a new picture waiting goes into the texture
-    void Pump()
-    {
-        if (!g_ready || !g_hasPending) return;
-        std::vector<uint8_t> px;
-        { std::lock_guard<std::mutex> lk(g_lock); px.swap(g_pending); g_hasPending = false; }
-        if (!Upload(px.data())) Log("icon: the picture could not be written (texture lock failed)");
-    }
-
-    // once, on the title's init thread (the station list loader)
-    bool Create(uint8_t* base, uint32_t stamp)
+    bool Start(uint8_t* base, uint32_t stamp)
     {
         if (stamp != 0x6AF783D4u) { Log("icon: another build (0x%08x), no icon", stamp); return false; }
         g_base = base;
-        // already there (a second init)?
-        uint8_t* store = base + 0xAB42E88;
-        uint32_t buckets = *(uint32_t*)(base + 0xAB42F20);
-        uint32_t* heads = *(uint32_t**)(base + 0xAB42F18);
-        uint8_t* entries = *(uint8_t**)(base + 0xAB42F08);
-        if (buckets && heads && entries)
-            for (uint32_t i = heads[Txd % buckets]; i != 0xFFFFFFFFu; i = *(uint32_t*)(entries + (size_t)i * 16 + 0xC))
-                if (*(uint64_t*)(entries + (size_t)i * 16) == Txd) { Log("icon: the dictionary is already registered"); return false; }
-
-        // the texture: 256x256 RGBA8, linear, sampled, CPU-filled
-        uint8_t desc[14] = {};
-        *(uint16_t*)(desc + 0) = Size; *(uint16_t*)(desc + 2) = Size; *(uint16_t*)(desc + 4) = 1;
-        desc[6] = 1; desc[7] = 0x1C; desc[8] = 0; desc[0xA] = 1;
-        alignas(16) uint8_t clear[16] = {};
-        // every argument 64-bit: the title reads the stack ones (5th on) as whole 8-byte slots, and an int there leaves
-        // stale upper bytes (that crashed: a non-zero "placement" takes the caller-memory path)
-        using CreateFn = void*(__fastcall*)(uint64_t, const uint8_t*, uint64_t, uint64_t, void*, uint64_t, uint64_t, const void*, const uint32_t*, void*);
-        g_tex = At<CreateFn>(0x5204E60)(0, desc, 2, 2, nullptr, 8, 1, clear, nullptr, nullptr);
-        if (!g_tex) { Log("icon: texture creation failed"); return false; }
-        uint8_t* t = (uint8_t*)g_tex;
-        uint16_t mem = *(uint16_t*)(t + 0x10); uint64_t gpu = *(uint64_t*)(t + 0x18);
-        Log("icon: texture %p (%ux%u, mem 0x%04x, gpu 0x%016llx)", t, *(uint16_t*)(t + 0x38), *(uint16_t*)(t + 0x3A), mem,
-            (unsigned long long)gpu);
-        if ((mem & 0x1F80) != 0x980 || (gpu >> 62 & 1)) { Log("icon: not a plain texture, not used"); g_tex = nullptr; return false; }
-        std::vector<uint8_t> logo = Logo();
-        if (!Upload(logo.data())) { Log("icon: the first picture could not be written"); g_tex = nullptr; return false; }
-
-        // its dictionary, registered like the title's QR code one
-        auto alloc = At<void*(__fastcall*)(size_t)>(0x4F97130);
-        uint8_t* dict = (uint8_t*)alloc(0x40);
-        if (!dict) return false;
-        memset(dict, 0, 0x40);
-        At<void(__fastcall*)(void*)>(0x4DA6330)(dict);
-        *(uint64_t*)dict = (uint64_t)(base + 0x6623780);
-        *(uint64_t*)(dict + 0x10) = 0; *(uint32_t*)(dict + 0x18) = 1; *(uint64_t*)(dict + 0x20) = 0; *(uint32_t*)(dict + 0x28) = 0;
-        *(uint64_t*)(dict + 0x30) = 0; *(uint32_t*)(dict + 0x38) = 0;
-        *(void**)(dict + 0x20) = At<void*(__fastcall*)(size_t, size_t)>(0x4D9C140)(4, 4);
-        *(uint16_t*)(dict + 0x2A) = 1;
-        if (*(uint16_t*)(dict + 0x3A) == 0) At<void(__fastcall*)(void*, int, uint16_t)>(0x1F6F1C0)(dict + 0x30, 1, *(uint16_t*)(dict + 0x38));
-        if (!At<bool(__fastcall*)(void*, uint32_t, void*)>(0x5C061F0)(dict, Tex, g_tex)) { Log("icon: adding the texture failed"); return false; }
-        uint32_t slot = 0xFFFFFFFFu;
-        using SlotFn = void(__fastcall*)(void*, uint32_t*, int, uint64_t);
-        (*(SlotFn**)store)[0xE0 / 8](store, &slot, 0, Txd);
-        if (slot == 0xFFFFFFFFu) { Log("icon: no dictionary slot"); return false; }
-        void** entry = At<void**(__fastcall*)(void*, uint32_t)>(0x3B530)(store, slot);
-        if (!entry) { Log("icon: no slot entry"); return false; }
-        *entry = dict;
-        uint32_t ref = 0;
-        At<void(__fastcall*)(uint32_t, uint32_t*, uint32_t)>(0x4D9EDB0)(*(uint32_t*)(base + 0xAB42E90), &ref, slot);
-        At<void(__fastcall*)(uint32_t)>(0x5A92000)(ref);
-        g_ready = true;
-        Log("icon: registered (slot 0x%08x)", slot);
+        g_iconBuf = (uint8_t*)VirtualAlloc(nullptr, 0x40000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!g_iconBuf) return false;
+        auto logo = Logo();
+        memcpy(g_iconBuf, logo.data(), Pixels);
+        g_on = true;
+        Log("icon: waiting for the wheel to load the donor icon");
         return true;
+    }
+
+    // a few times a second, on our watch thread: keep our texture in the donor icon's slot
+    void Keep()
+    {
+        if (!g_on) return;
+        TlsReady();
+        if (!g_iconTex) {
+            if (!VaultEntry()) return;
+            uintptr_t t = CreateOver(g_iconBuf);
+            uintptr_t rec = ViewRecord(t);
+            if (!t || !rec) { Log("icon: texture %p / view not made; icon off", (void*)t); g_on = false; return; }
+            g_iconTex = t; g_iconRecord = rec; g_shownTex = t;
+            g_lastArt = GetTickCount();
+            Log("icon: the wheel loaded the donor icon; texture %p made", (void*)t);
+        }
+        Art();
+        uintptr_t content = g_shownTex;
+        uintptr_t rec = content == g_iconTex ? g_iconRecord : ViewRecord(content);
+        if (Retarget(Q(g_iconTex + 0x28), rec)) Log("icon: view -> %s", content == g_iconTex ? "logo" : "cover");
+        uintptr_t e = VaultEntry();
+        if (e) {
+            uintptr_t cur = Q(e);
+            if (e != g_slotEntry || cur != g_iconTex) {
+                if (cur != g_iconTex && !Ours(cur)) g_oldTex = cur;
+                g_slotEntry = e;
+                memcpy((void*)e, &g_iconTex, 8);
+                Log("icon: slot %p: texture %p -> ours", (void*)e, (void*)cur);
+            }
+        } else if (g_slotEntry) { g_slotEntry = 0; Log("icon: the donor icon's slot was released"); }
     }
 }

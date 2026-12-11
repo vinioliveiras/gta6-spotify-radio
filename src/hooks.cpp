@@ -199,7 +199,6 @@ namespace
         if (once) return;
         once = true;
         AddStation((uint8_t*)radio);
-        if (g_station) icon::Create(g_base, g_stamp);
     }
 
     // ------------------------------------------------------------------------------------------- the sound
@@ -309,21 +308,28 @@ namespace
     // not in it: the lookup is answered here instead (it replaces the title's small search function).
     struct StationInfo { uint32_t name, display; uint64_t txd; uint32_t tex; };
     std::atomic<int> g_infoAsked{0};
+    void SetIcon(StationInfo* out, StationInfo* table, uint16_t count)
+    {
+        out->txd = 0; out->tex = 0;
+        if (!icon::Ready()) return;
+        out->txd = icon::VaultKey;
+        for (uint16_t i = 0; table && i < count; i++)
+            if (table[i].txd == icon::VaultKey) { out->tex = table[i].tex; break; }
+    }
     void __fastcall InfoLookup(uint32_t hash, StationInfo* out)
     {
         uint8_t* radio = g_radioPtr ? *g_radioPtr : nullptr;
         StationInfo* table = radio ? *(StationInfo**)(radio + 8) : nullptr;
         uint16_t count = radio ? *(uint16_t*)(radio + 0x10) : 0;
         bool ours = hash == g_hash;
-        if (ours) icon::Pump();
         for (uint16_t i = 0; table && i < count; i++)
             if (table[i].name == (ours ? g_srcHash : hash)) {
                 *out = table[i];
-                if (ours) { out->name = g_hash; out->display = g_nameLabel; out->txd = icon::Ready() ? icon::Txd : 0; out->tex = icon::Ready() ? icon::Tex : 0; }
+                if (ours) { out->name = g_hash; out->display = g_nameLabel; SetIcon(out, table, count); }
                 if (ours && !g_infoAsked.exchange(1)) Log("info: the wheel asked for our station's name and icon");
                 return;
             }
-        if (ours) { out->name = g_hash; out->display = g_nameLabel; out->txd = icon::Ready() ? icon::Txd : 0; out->tex = icon::Ready() ? icon::Tex : 0; return; }
+        if (ours) { out->name = g_hash; out->display = g_nameLabel; SetIcon(out, table, count); return; }
         out->display = 0xA4CB4487;                // (the title's answer for an unknown station)
     }
 
@@ -368,9 +374,9 @@ namespace
                 char mime[64] = {};
                 int n = wzspot_media_art(buf.data(), (int)buf.size(), mime, sizeof mime);
                 std::vector<uint8_t> px;
-                if (n > 0 && icon::Decode(buf.data(), (size_t)n, px)) { icon::Set(std::move(px)); Log("icon: album cover (%d bytes, %s)", n, mime); }
-                else { icon::Set(icon::Logo()); Log("icon: no album cover, the logo"); }
-            } else if (!has && lastArt != -1) { lastArt = -1; icon::Set(icon::Logo()); }
+                if (n > 0 && icon::Decode(buf.data(), (size_t)n, px)) { icon::Set(std::move(px), false); Log("icon: album cover (%d bytes, %s)", n, mime); }
+                else { icon::Set({}, true); Log("icon: no album cover, the logo"); }
+            } else if (!has && lastArt != -1) { lastArt = -1; icon::Set({}, true); }
             if (T != lastT || A != lastA) {
                 lastT = T; lastA = A;
                 SetNow(T.c_str(), A.c_str());
@@ -496,11 +502,13 @@ namespace
         }
         if (g_origAddList && icon) g_origIcon = (IconFn)Detour(icon, EntryIcon, sizeof EntryIcon, (void*)HookIcon, "IconLookup");
 
+        icon::Start(g_base, g_stamp);
         // tuned in / out: duck Spotify on the speakers while the station plays
         int last = -2, applied = -1;
         DWORD changed = 0;
         for (;;) {
             Sleep(100);
+            if (g_station) icon::Keep();
             uint8_t* st = (uint8_t*)g_station;
             int slot = st ? *(volatile int*)(st + StSlot) : -1;
             if (slot != last) {

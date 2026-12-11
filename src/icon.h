@@ -5,12 +5,11 @@
 
 namespace icon
 {
-    extern const uint64_t Txd;
-    extern const uint32_t Tex;
-    bool Create(uint8_t* base, uint32_t stamp);   // on the title's init thread, once
+    extern const uint64_t VaultKey;               // the donor icon (a station not on the wheel)
+    bool Start(uint8_t* base, uint32_t stamp);    // once the title is found
     bool Ready();
-    void Pump();                                   // on a title thread: writes a waiting picture
-    void Set(std::vector<uint8_t> rgba);           // any thread: 256x256 RGBA (premultiplied)
+    void Keep();                                  // a few times a second, on our watch thread
+    void Set(std::vector<uint8_t> rgba, bool logo);   // any thread: 256x256 RGBA (premultiplied), or the logo
     std::vector<uint8_t> Logo();
     bool Decode(const uint8_t* data, size_t n, std::vector<uint8_t>& out);   // COM initialised
 }
