@@ -156,6 +156,33 @@ void Rattle::Advance()
     }
 }
 
+// The beat period from the autocorrelation of the bass onsets (85 to 180 BPM, leaning to ~125 so a half or double
+// tempo loses), taken once the same period shows twice in a row.
+void Rattle::Tempo()
+{
+    if (onsetCount < OnsetFrames / 2) return;
+    const int n = onsetCount;
+    float o[OnsetFrames], m = 0;
+    for (int i = 0; i < n; i++) { o[i] = onset[(onsetPos - n + i + OnsetFrames) % OnsetFrames]; m += o[i]; }
+    m /= n;
+    float ac0 = 0;
+    for (int i = 0; i < n; i++) { o[i] -= m; ac0 += o[i] * o[i]; }
+    if (ac0 <= 1e-6f) return;
+    int lo = (int)(6000.0f / 180), hi = (int)(6000.0f / 85);
+    float best = 0; int bestL = 0;
+    for (int L = lo; L <= hi; L++) {
+        float ac = 0;
+        for (int i = L; i < n; i++) ac += o[i] * o[i - L];
+        float d = log2f(6000.0f / L / 125.0f) / 0.6f;
+        float s = ac * expf(-0.5f * d * d);
+        if (s > best) { best = s; bestL = L; }
+    }
+    if (!bestL || best / ac0 < 0.08f) { candidate = 0; return; }
+    float period = bestL / 100.0f;
+    if (candidate > 0 && fabsf(period - candidate) <= 0.08f * candidate) beat = beat > 0 && fabsf(period - beat) <= 0.08f * beat ? beat * 0.7f + period * 0.3f : period;
+    candidate = period;
+}
+
 void Rattle::Process(float* data, int frames, int channels)
 {
     if (clip.empty() || channels <= 0) return;
@@ -182,6 +209,17 @@ void Rattle::Process(float* data, int frames, int channels)
             peakB = a > peakB ? a : std::max(peakB * kPeakB, peakFloor);
             big = a >= peakShare * peakB;
             rawA = a;
+            // the tempo: the bass's power rise over 10 ms frames
+            frameSum += low * low;
+            if (++frameN >= (int)(rate / 100)) {
+                float lg = logf(frameSum / frameN + 1e-7f);
+                onset[onsetPos] = std::max(0.0f, lg - prevLog);
+                prevLog = lg;
+                onsetPos = (onsetPos + 1) % OnsetFrames;
+                if (onsetCount < OnsetFrames) onsetCount++;
+                frameN = 0; frameSum = 0;
+                if (++tempoTick >= 50) { tempoTick = 0; Tempo(); }
+            }
             pow40 += (low * low - pow40) * kPow40;
             // a kick holds its low end for tens of ms; a voice's plosive or an effect's thump is gone in ~10 ms. 50 ms
             // after a hit, the bass must still be there, or the hit is cut short
@@ -221,7 +259,8 @@ void Rattle::Process(float* data, int frames, int channels)
         // long 808 that wobbles or glides does not: one note, one rattle)
         minSince = std::min(minSince, rawA);
         if ((gc < rearmAt || fast < slow * rearmRatio) && (!adaptive || rawA >= 2.5f * minSince)) armed = true;
-        if (armed && big && gc >= hitAt && fast > slow * onsetRatio && sinceHit >= minGap) { armed = false; hitRaw = rawA; minSince = rawA; Hit(); hits++; }
+        float gap = (adaptive && tempo && beat > 0) ? std::max(minGap, 0.45f * beat) : minGap;
+        if (armed && big && gc >= hitAt && fast > slow * onsetRatio && sinceHit >= gap) { armed = false; hitRaw = rawA; minSince = rawA; Hit(); hits++; }
         else if (!adaptive && gc >= hitAt && sinceHit >= minGap && !Playing()) { Hit(); hits++; }     // a slow swell: it starts
         else if (live > (adaptive ? 0.1f : 0.01f)) Loop();                   // a long bass note: the buzz goes on
         if (adaptive && sinceHit > 0.03f && live < 0.08f && gf_prev <= 0.06f)                     // the bass is gone: the metal stops

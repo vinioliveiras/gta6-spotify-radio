@@ -53,6 +53,10 @@ namespace radio
         "level=2.4\r\n"
         "; how strong a bass hit must be to rattle (0 to 1; higher = only the hard kicks)\r\n"
         "hit=0.3\r\n"
+        "; the fastest tempo it follows (BPM): two rattles are at least an eighth note of it apart\r\n"
+        "maxbpm=180\r\n"
+        "; 1: also follow each song's own tempo (two rattles at least about an eighth note of it apart)\r\n"
+        "tempo=1\r\n"
 
         "; 1: the rattle follows the beats against the music's own bass level, so an equalizer that lifts the bass\r\n"
 
@@ -83,10 +87,13 @@ namespace radio
         g_rattle.recordedLevel = IniFloat(L"rattle", L"level", 2.4f, 0, 4);
         g_rattle.hitAt = IniFloat(L"rattle", L"hit", 0.3f, 0.05f, 1);
         g_rattle.rearmAt = g_rattle.hitAt * 0.5f;
+        float maxBpm = IniFloat(L"rattle", L"maxbpm", 180, 60, 400);
+        g_rattle.minGap = 30.0f / maxBpm;                  // an eighth note at the fastest tempo
+        g_rattle.tempo = IniFloat(L"rattle", L"tempo", 1, 0, 1) >= 0.5f;
         g_rattle.adaptive = IniFloat(L"rattle", L"adaptive", 1, 0, 1) >= 0.5f;
-        Log("settings: volume %.2f, eq %s preamp %.1f [%.1f %.1f %.1f %.1f %.1f %.1f] dB, rattle %s level %.2f hit %.2f adaptive %d",
+        Log("settings: volume %.2f, eq %s preamp %.1f [%.1f %.1f %.1f %.1f %.1f %.1f] dB, rattle %s level %.2f hit %.2f maxbpm %.0f adaptive %d",
             (float)g_volume, s.on ? "on" : "off", s.preampDb, s.gainDb[0], s.gainDb[1], s.gainDb[2], s.gainDb[3], s.gainDb[4], s.gainDb[5],
-            g_rattleOn ? "on" : "off", g_rattle.recordedLevel, g_rattle.hitAt, (int)g_rattle.adaptive);
+            g_rattleOn ? "on" : "off", g_rattle.recordedLevel, g_rattle.hitAt, 30.0f / g_rattle.minGap, (int)g_rattle.adaptive);
     }
 
     static FILETIME IniTime()

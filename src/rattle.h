@@ -22,6 +22,7 @@ public:
     float onsetRatio = 1.35f, rearmRatio = 1.1f;
     float hotFrom = 0.3f;
     float minGap = 0.12f;
+    bool tempo = true;               // follows the song's tempo: two rattles at least ~an eighth note apart
     bool adaptive = true;            // levels against the bass's own recent average (robust to equalizers)
     float meanTarget = 0.06f, meanFloor = 0.025f, quietBelow = 0.015f;
     // the bass's share of the whole sound over the last ~0.3 s: under shareFrom there is no bass to shake (a break, vocals,
@@ -31,6 +32,7 @@ public:
     float transientScale = 0.5f, sustainShare = 0.8f;
     int hits = 0;                    // (tests)
     float Live() const { return live; }
+    float Bpm() const { return beat > 0 ? 60.0f / beat : 0; }
 
 private:
     static const int Voices = 4;
@@ -47,6 +49,13 @@ private:
     bool vOn[Voices] = {};
     float vPos[Voices] = {}, vGain[Voices] = {};
     bool vFade[Voices] = {};
+
+    // tempo: the bass's onsets 100 times a second over the last 6 s, their autocorrelation gives the beat
+    static const int OnsetFrames = 600;
+    float onset[OnsetFrames] = {};
+    int onsetPos = 0, onsetCount = 0, frameN = 0, tempoTick = 0;
+    float frameSum = 0, prevLog = 0, beat = 0, candidate = 0;
+    void Tempo();
 
     void Hit();
     void Start(float at);
