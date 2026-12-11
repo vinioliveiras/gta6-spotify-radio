@@ -199,7 +199,8 @@ namespace
         if (once) return;
         once = true;
         AddStation((uint8_t*)radio);
-        if (g_station) icon::Create(g_base, g_stamp);
+        // the icon texture: off until its creation is understood (the texture factory crashed with these arguments)
+        // if (g_station) icon::Create(g_base, g_stamp);
     }
 
     // ------------------------------------------------------------------------------------------- the sound
