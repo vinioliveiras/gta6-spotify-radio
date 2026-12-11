@@ -18,6 +18,7 @@
 #include "log.h"
 #include "sigs.h"
 #include "wzspot.h"
+#include "icon.h"
 
 namespace
 {
@@ -31,7 +32,7 @@ namespace
     uint8_t* g_text; size_t g_textSize;
     void* g_station;                       // ours, once appended
     std::atomic<int> g_injected{0};
-    uint32_t g_hash, g_srcHash;
+    uint32_t g_hash, g_srcHash, g_stamp;
     std::wstring g_dir;
 
     // found in the title
@@ -198,6 +199,7 @@ namespace
         if (once) return;
         once = true;
         AddStation((uint8_t*)radio);
+        if (g_station) icon::Create(g_base, g_stamp);
     }
 
     // ------------------------------------------------------------------------------------------- the sound
@@ -313,14 +315,15 @@ namespace
         StationInfo* table = radio ? *(StationInfo**)(radio + 8) : nullptr;
         uint16_t count = radio ? *(uint16_t*)(radio + 0x10) : 0;
         bool ours = hash == g_hash;
+        if (ours) icon::Pump();
         for (uint16_t i = 0; table && i < count; i++)
             if (table[i].name == (ours ? g_srcHash : hash)) {
                 *out = table[i];
-                if (ours) { out->name = g_hash; out->display = g_nameLabel; out->txd = 0; out->tex = 0; }
+                if (ours) { out->name = g_hash; out->display = g_nameLabel; out->txd = icon::Ready() ? icon::Txd : 0; out->tex = icon::Ready() ? icon::Tex : 0; }
                 if (ours && !g_infoAsked.exchange(1)) Log("info: the wheel asked for our station's name and icon");
                 return;
             }
-        if (ours) { out->name = g_hash; out->display = g_nameLabel; out->txd = 0; out->tex = 0; return; }
+        if (ours) { out->name = g_hash; out->display = g_nameLabel; out->txd = icon::Ready() ? icon::Txd : 0; out->tex = icon::Ready() ? icon::Tex : 0; return; }
         out->display = 0xA4CB4487;                // (the title's answer for an unknown station)
     }
 
@@ -353,12 +356,21 @@ namespace
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         wzspot_media_open(L"Spotify");
         std::string lastT = "\x01", lastA;
-        char t[256], a[256], al[256]; int state = 0, art = 0;
+        char t[256], a[256], al[256]; int state = 0, art = 0, lastArt = -1;
         for (;;) {
             Sleep(500);
             t[0] = a[0] = al[0] = 0;
             bool has = wzspot_media_get(t, a, al, sizeof t, &state, &art) && t[0];
             std::string T = has ? t : "Spotify", A = has ? a : "Nothing playing";
+            if (has && art != lastArt) {
+                lastArt = art;
+                static std::vector<uint8_t> buf(4 << 20);
+                char mime[64] = {};
+                int n = wzspot_media_art(buf.data(), (int)buf.size(), mime, sizeof mime);
+                std::vector<uint8_t> px;
+                if (n > 0 && icon::Decode(buf.data(), (size_t)n, px)) { icon::Set(std::move(px)); Log("icon: album cover (%d bytes, %s)", n, mime); }
+                else { icon::Set(icon::Logo()); Log("icon: no album cover, the logo"); }
+            } else if (!has && lastArt != -1) { lastArt = -1; icon::Set(icon::Logo()); }
             if (T != lastT || A != lastA) {
                 lastT = T; lastA = A;
                 SetNow(T.c_str(), A.c_str());
@@ -421,6 +433,7 @@ namespace
         }
         if (!TextOf(g_base, &g_text, &g_textSize)) { Log("title: no .text section"); return 0; }
         uint32_t pe, stamp; memcpy(&pe, g_base + 0x3C, 4); memcpy(&stamp, g_base + pe + 8, 4);
+        g_stamp = stamp;
         Log("title: found at %p (build stamp 0x%08x) after %lu ms", g_base, stamp, GetTickCount() - t0);
         static HANDLE once = CreateMutexW(nullptr, FALSE, (L"Local\\spotify-radio-" + std::to_wstring(GetCurrentProcessId())).c_str());
         if (GetLastError() == ERROR_ALREADY_EXISTS) { Log("a second copy of the mod in this process: left off"); return 0; }
