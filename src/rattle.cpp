@@ -84,10 +84,11 @@ void Rattle::Setup(float sampleRate)
     fadeStep = 1.0f / (0.015f * rate);                   // an older hit cut in 15 ms
     kHot = expf(-1.0f / (4.0f * rate));                  // the long term bass peak lets go over ~4 s
     kLiveDown = 1.0f - expf(-1.0f / (std::max(0.005f, release) * rate));
+    kLiveFast = 1.0f - expf(-1.0f / (0.025f * rate));   // adaptive: the metal stops with the bass, no ringing tail
     kMean = 1.0f - expf(-1.0f / (2.5f * rate));          // the bass's average over ~2.5 s
     kMeanWarm = 1.0f - expf(-1.0f / (0.25f * rate));
     kShare = 1.0f - expf(-1.0f / (0.3f * rate));
-    kPow = 1.0f - expf(-1.0f / (0.02f * rate));        // bass power over ~20 ms
+    kPow = 1.0f - expf(-1.0f / (0.012f * rate));       // bass power over ~12 ms
     kHold = expf(-1.0f / (0.025f * rate));               // a bass cycle held (25 ms)
     step = clipRate / rate;
 }
@@ -204,7 +205,9 @@ void Rattle::Process(float* data, int frames, int channels)
         if (gc < rearmAt || fast < slow * rearmRatio) armed = true;
         if (armed && gc >= hitAt && fast > slow * onsetRatio && sinceHit >= minGap) { armed = false; Hit(); hits++; }
         else if (!adaptive && gc >= hitAt && sinceHit >= minGap && !Playing()) { Hit(); hits++; }     // a slow swell: it starts
-        else if (live > 0.01f) Loop();                                       // a long bass note: the buzz goes on
+        else if (live > (adaptive ? 0.25f : 0.01f)) Loop();                  // a long bass note: the buzz goes on
+        if (adaptive && sinceHit > 0.03f && live < 0.2f && gf_prev <= 0.15f)                     // the bass is gone: the metal stops
+            for (int k = 0; k < Voices; k++) if (vOn[k]) vFade[k] = true;     // (no ringing tail, no quiet loops)
         float gf = std::clamp((fast - from) / (full - from), 0.0f, 1.0f);
         if (adaptive) {
             // the metal shakes hardest on what is NEW in the bass (the kick over the line), and only a little under a
@@ -212,7 +215,8 @@ void Rattle::Process(float* data, int frames, int channels)
             float tr = std::clamp((fast - slow) / (full * transientScale), 0.0f, 1.0f);
             gf = std::max(tr, gf * sustainShare);
         }
-        live += (gf - live) * (gf > live ? kLive : kLiveDown);
+        live += (gf - live) * (gf > live ? kLive : adaptive ? std::max(kLiveDown, kLiveFast) : kLiveDown);
+        gf_prev = gf;
         if (gf <= 0.0f && live < 0.01f) for (int k = 0; k < Voices; k++) vOn[k] = false;
         float quiet = 1.0f;
         if (adaptive) {

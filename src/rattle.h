@@ -38,7 +38,7 @@ private:
     float step = 1.0f;
 
     float rate = 48000.0f;
-    float low = 0, low1 = 0, low2 = 0, kLow3 = 0, pow2 = 0, kPow = 0, env = 0, fast = 0, slow = 0, live = 0, hot = 0, mean = 0;
+    float gf_prev = 0, kLiveFast = 0, low = 0, low1 = 0, low2 = 0, kLow3 = 0, pow2 = 0, kPow = 0, env = 0, fast = 0, slow = 0, live = 0, hot = 0, mean = 0;
     float kLow = 0, kUp = 0, kDown = 0, kFastDown = 0, kSlow = 0, kLive = 0, kLiveDown = 0, kHot = 0, kMean = 0, kMeanWarm = 0, kHold = 0, hold = 0, kShare = 0, lowS = 0, allS = 0, fadeStep = 0, warm = 0;
     bool armed = true;
     float sinceHit = 10.0f, shake = 0.0f;
