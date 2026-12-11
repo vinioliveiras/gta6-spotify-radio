@@ -149,8 +149,10 @@ namespace icon
         *(uint16_t*)(desc + 0) = Size; *(uint16_t*)(desc + 2) = Size; *(uint16_t*)(desc + 4) = 1;
         desc[6] = 1; desc[7] = 0x1C; desc[8] = 0; desc[0xA] = 1;
         alignas(16) uint8_t clear[16] = {};
-        using CreateFn = void*(__fastcall*)(void*, uint8_t*, int, int, int, int, int, void*, int, void*);
-        g_tex = At<CreateFn>(0x5204E60)(nullptr, desc, 2, 2, 0, 8, 1, clear, 0, nullptr);
+        // every argument 64-bit: the title reads the stack ones (5th on) as whole 8-byte slots, and an int there leaves
+        // stale upper bytes (that crashed: a non-zero "placement" takes the caller-memory path)
+        using CreateFn = void*(__fastcall*)(uint64_t, const uint8_t*, uint64_t, uint64_t, void*, uint64_t, uint64_t, const void*, const uint32_t*, void*);
+        g_tex = At<CreateFn>(0x5204E60)(0, desc, 2, 2, nullptr, 8, 1, clear, nullptr, nullptr);
         if (!g_tex) { Log("icon: texture creation failed"); return false; }
         uint8_t* t = (uint8_t*)g_tex;
         uint16_t mem = *(uint16_t*)(t + 0x10); uint64_t gpu = *(uint64_t*)(t + 0x18);
