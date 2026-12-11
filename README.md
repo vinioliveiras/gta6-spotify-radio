@@ -5,8 +5,12 @@ A new radio station for GTA VI running on the [VODKA](https://github.com/skuza-o
 time with the music's bass.
 
 - **A new station.** Spotify is added to the radio wheel; none of the game's stations are replaced.
-- **Now playing.** The wheel shows the current Spotify song and artist, updated when the track changes.
-- **Trunk rattle.** A recorded rattle of a car's trunk plays on the kicks and bass notes. It measures the bass against
+- **Now playing.** The wheel shows the station as **Spotify**, the current song and artist, and the **album cover**
+  as the station's icon (the Spotify logo when a song has no cover), updated when the track changes.
+- **Play/pause with the radio.** Tuning in or turning the radio on plays Spotify; switching station or turning the
+  radio off pauses it (`[station] playpause=0` turns this off).
+- **Trunk rattle.** A recorded rattle of a car's trunk plays on the kicks and bass notes, once per note, and keeps
+  shaking with a long bass note, fading out with it. It measures the bass against
   the song's own bass level, so Spotify's equalizer (bass boost) doesn't make it buzz all the time, and it stays
   quiet on vocals and parts with no bass.
 - **Spotify stays quiet on your speakers** while the station is tuned in, and comes back when you switch station or
@@ -39,6 +43,7 @@ On the first start the mod writes `mods\spotify-radio.ini`. Changes apply within
 | Section | Key | Default | What it does |
 |---|---|---|---|
 | `[station]` | `volume` | `1.2` | Loudness of the station in the car (1 = as Spotify plays it). Peaks are rounded off, never clipped. |
+| `[station]` | `playpause` | `1` | Play/pause Spotify when the station is tuned in/out or the radio turned on/off. |
 | `[eq]` | `on`, `preamp`, `60` … `15000` | flat | The station's own 6-band equalizer (dB, -12 to 12), applied before the rattle listens. |
 | `[rattle]` | `on` | `1` | The trunk rattle on/off. |
 | `[rattle]` | `level` | `2.4` | How loud the rattle is. |
@@ -47,8 +52,8 @@ On the first start the mod writes `mods\spotify-radio.ini`. Changes apply within
 
 ## Known limitations
 
-- The station's icon on the wheel is blank. The wheel draws station logos from the game's own UI files, one per
-  original station, so a new station has none yet.
+- The station's icon (logo and album covers) needs game version 1.0.2.1; on other versions the icon stays blank and
+  everything else still works.
 - Song names use the game's UI font: Latin text is fine, Japanese/Chinese/emoji may not show.
 - If the game crashes while the station is on, Spotify may stay quiet on your speakers; the next start of the mod
   gives the volume back (a helper process also does this when the game exits).
@@ -62,6 +67,10 @@ On the first start the mod writes `mods\spotify-radio.ini`. Changes apply within
   the list is built, so it's a real station on the wheel. Its sound is replaced at the game's radio submix.
 - **Song text:** Windows' media session (SMTC) gives the song and artist; the wheel's song/artist text for our
   station is answered with them.
+- **Icon:** our station borrows the icon of a station that is not on the wheel; once the wheel loads it, its
+  texture slot gets a texture of ours (the logo, or the album cover decoded with WIC), made with the game's own
+  texture factory over our pixels. This method comes from
+  [c4k3ss/GTA-VI-Spotify-Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) (MIT).
 - **Rattle:** `src/rattle.cpp`, a bass follower (lowpass, ~20 ms power, onset detection against the song's own
   bass average, a gate on the bass's share of the sound) driving a recorded trunk sample.
 
@@ -76,7 +85,9 @@ Visual Studio 2022 or newer (MSVC x64). Run `build.bat`; it makes `out\spotify-r
 ## Credits
 
 The trunk sample is an original recording by the author. Capture and rattle code come from the author's OpenZ
-project. Thanks to the VODKA/larp authors and to the VISE catalog (letilav0/VISE) for documenting the radio.
+project. The icon method (donor texture slot, texture over our own pixels) is adapted from c4k3ss's
+[GTA-VI-Spotify-Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio), MIT License, Copyright (c) 2026 c4k3ss.
+Thanks to the VODKA/larp authors and to the VISE catalog (letilav0/VISE) for documenting the radio.
 This project is not affiliated with Rockstar Games, Take-Two or Spotify; you need your own copy of the game.
 
 MIT License.
