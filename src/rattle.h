@@ -36,7 +36,7 @@ public:
     // a quiet hum lifted by the normalisation), full rattle from shareFull
     float shareFrom = 0.12f, shareFull = 0.25f;
     float peakShare = 0.35f, peakFloor = 0.03f;   // a hit reaches this share of the song's loud bass (raw level)
-    float transientScale = 0.5f, sustainShare = 0.25f;   // under a held note the metal drops to a quarter: no ringing tail
+    float transientScale = 0.5f, sustainShare = 0.5f;    // under a held note the metal drops to half
     int hits = 0;                    // (tests)
     float Live() const { return live; }
     float Bpm() const { return beat > 0 ? 60.0f / beat : 0; }
@@ -57,6 +57,8 @@ private:
     bool vOn[Voices] = {};
     float vPos[Voices] = {}, vGain[Voices] = {};
     bool vFade[Voices] = {};
+    float vStep[Voices] = {};          // each fading hit's gain step: 15 ms for a cut, ~200 ms for a kick's fade out
+    float slowStep = 0;
 
     // tempo: the bass's onsets (fps a second) over the last 6 s, their autocorrelation gives the beat
     static const int OnsetFrames = 1280;

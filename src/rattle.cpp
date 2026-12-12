@@ -82,9 +82,10 @@ void Rattle::Setup(float sampleRate)
     kSlow = 1.0f - expf(-1.0f / (0.25f * rate));         // the bass line's level around it
     kLive = 1.0f - expf(-1.0f / (0.003f * rate));        // the hit's level eased in (no click, not late)
     fadeStep = 1.0f / (0.015f * rate);                   // an older hit cut in 15 ms
+    slowStep = 1.0f / (0.2f * rate);                     // a kick's metal fades out over 200 ms
     kHot = expf(-1.0f / (4.0f * rate));                  // the long term bass peak lets go over ~4 s
     kLiveDown = 1.0f - expf(-1.0f / (std::max(0.005f, release) * rate));
-    kLiveFast = 1.0f - expf(-1.0f / (0.07f * rate));    // adaptive: the metal fades out with the kick (~70 ms)
+    kLiveFast = 1.0f - expf(-1.0f / (0.12f * rate));    // adaptive: the metal fades out with the bass (~120 ms)
     kMean = 1.0f - expf(-1.0f / (2.5f * rate));          // the bass's average over ~2.5 s
     kMeanWarm = 1.0f - expf(-1.0f / (0.25f * rate));
     kShare = 1.0f - expf(-1.0f / (0.3f * rate));
@@ -283,8 +284,8 @@ void Rattle::Start(float at)
         for (int i = 1; i < Voices; i++) if (vPos[i] > vPos[v]) v = i;
     }
     // the hits still playing fade out at once (one rattle on the beat, not a pile of them)
-    for (int i = 0; i < Voices; i++) if (vOn[i]) vFade[i] = true;
-    vOn[v] = true; vPos[v] = at; vGain[v] = 1.0f; vFade[v] = false;
+    for (int i = 0; i < Voices; i++) if (vOn[i]) { vFade[i] = true; vStep[i] = fadeStep; }
+    vOn[v] = true; vPos[v] = at; vGain[v] = 1.0f; vFade[v] = false; vStep[v] = fadeStep;
 }
 
 void Rattle::Loop()
@@ -323,7 +324,7 @@ void Rattle::Advance()
     for (int k = 0; k < Voices; k++) {
         if (!vOn[k]) continue;
         vPos[k] += step;
-        if (vFade[k] && (vGain[k] -= fadeStep) <= 0.0f) vOn[k] = false;
+        if (vFade[k] && (vGain[k] -= vStep[k]) <= 0.0f) vOn[k] = false;
         if (vPos[k] >= clipFrames) vOn[k] = false;
     }
 }
@@ -442,11 +443,11 @@ void Rattle::Process(float* data, int frames, int channels)
         if (armed && big && gc >= hitAt && onsetNow && sinceHit >= gap) { armed = false; kickLatch = 0; hitRaw = rawA; minSince = rawA; Hit(); hits++; }
         else if (!adaptive && gc >= hitAt && sinceHit >= minGap && !Playing()) { Hit(); hits++; }     // a slow swell: it starts
         else if (!adaptive && live > 0.01f) Loop();     // (old detector) a long bass note: the buzz goes on; adaptive: one rattle per kick, no tail
-        // adaptive: the metal lasts as long as the kick: once its low end has dropped to 60% of its peak (or after
-        // 160 ms at most), the hit is cut in 15 ms, so the recording's own long tail never rings on as a "reverb"
+        // adaptive: the metal follows the kick and then fades out smoothly: once its low end has dropped to a third of
+        // its peak (or 0.5 s after the hit), the hit fades over ~200 ms instead of ringing through the recording's tail
         if (adaptive && Playing()) hitRaw = std::max(hitRaw, rawA);      // the kick's peak
-        if (adaptive && sinceHit > 0.04f && Playing() && (rawA < 0.6f * hitRaw || sinceHit > 0.16f))
-            for (int k = 0; k < Voices; k++) if (vOn[k]) vFade[k] = true;
+        if (adaptive && sinceHit > 0.06f && (rawA < 0.35f * hitRaw || sinceHit > 0.5f))
+            for (int k = 0; k < Voices; k++) if (vOn[k] && !vFade[k]) { vFade[k] = true; vStep[k] = slowStep; }
         if (adaptive && sinceHit > 0.03f && live < 0.08f && gf_prev <= 0.06f)                     // the bass is gone: the metal stops
             for (int k = 0; k < Voices; k++) if (vOn[k]) vFade[k] = true;     // (no ringing tail, no quiet loops)
         float gf = std::clamp((fast - from) / (full - from), 0.0f, 1.0f);
