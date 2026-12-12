@@ -239,10 +239,13 @@ namespace
     void* g_fakeVt[12] = { (void*)FakeNop, (void*)FakeFill, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero,
                            (void*)FakeZero, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero, (void*)FakeZero };
 
-    // the station's own name on the wheel
+    // the station's own name on the wheel. The wheel reads a name's text as the title's own entries do: entries are
+    // 16 bytes (vtable, text) in a row, and a text's length runs to the next entry's text. So ours is a real-looking
+    // pair, with the vtable of the source station's name entry
     uint32_t g_nameLabel;
+    std::atomic<uint32_t> g_srcDisplay{0};
     const char g_nameText[] = "Spotify";
-    FakeEntry g_nameEntry = { g_fakeVt, g_nameText };
+    FakeEntry g_nameEntry[2] = { { g_fakeVt, g_nameText }, { g_fakeVt, g_nameText + sizeof g_nameText } };
 
     // UTF-8 for the wheel: no '~' (markup), at most `cap` bytes, cut on a character boundary
     void Clean(char* dst, size_t cap, const char* src)
@@ -291,24 +294,16 @@ namespace
         if (k >= 0 && Ours(track)) { *out = g_now[k].artist; return; }
         g_origArtist(out, track);
     }
-    // diagnostics: the other stations' display labels, to see whether their names come through this lookup
-    std::atomic<uint32_t> g_diagLabels[64];
-    std::atomic<uint8_t> g_diagSeen[64];
-    void DiagLabel(uint32_t label)
-    {
-        for (auto& l : g_diagLabels) { uint32_t z = 0; if (l.load() == label || l.compare_exchange_strong(z, label)) return; }
-    }
     void* __fastcall HookFind(uint64_t* table, uint32_t label, uint8_t flag, uint64_t* keyOut)
     {
-        for (int i = 0; i < 64; i++) {
-            uint32_t l = g_diagLabels[i].load();
-            if (!l) break;
-            if (l == label && !g_diagSeen[i].exchange(1)) Log("text: a station's name label 0x%08x looked up here", label);
-        }
         if (g_nameLabel && label == g_nameLabel) {
             static std::atomic<int> once{0};
+            if (g_nameEntry[0].vt == g_fakeVt && g_srcDisplay.load()) {
+                uint64_t key = 0; void** real = (void**)g_origFind(table, g_srcDisplay.load(), flag, &key);
+                if (real) { g_nameEntry[0].vt = g_nameEntry[1].vt = *(void***)real; Log("text: our station's name takes the title's text entries' vtable"); }
+            }
             if (!once.exchange(1)) Log("text: the wheel asked for our station's name");
-            return &g_nameEntry;
+            return g_nameEntry;
         }
         if (g_nowCur.load() >= 0)
             for (auto& s : g_now) {
@@ -341,9 +336,8 @@ namespace
         for (uint16_t i = 0; table && i < count; i++)
             if (table[i].name == (ours ? g_srcHash : hash)) {
                 *out = table[i];
-                if (!ours) DiagLabel(table[i].display);
-                if (ours) { out->name = g_hash; out->display = g_nameLabel; SetIcon(out, table, count); }
-                if (ours && !g_infoAsked.exchange(1)) Log("info: the wheel asked for our station's name and icon (source display label 0x%08x)", table[i].display);
+                if (ours) { g_srcDisplay = table[i].display; out->name = g_hash; out->display = g_nameLabel; SetIcon(out, table, count); }
+                if (ours && !g_infoAsked.exchange(1)) Log("info: the wheel asked for our station's name and icon");
                 return;
             }
         if (ours) { out->name = g_hash; out->display = g_nameLabel; SetIcon(out, table, count); return; }

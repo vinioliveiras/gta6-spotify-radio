@@ -87,10 +87,10 @@ namespace radio
         const wchar_t* keys[EqSettings::Bands] = { L"60", L"150", L"400", L"1000", L"2400", L"15000" };
         for (int i = 0; i < EqSettings::Bands; i++) s.gainDb[i] = IniFloat(L"eq", keys[i], 0, -12, 12);
         g_eq.Set(s, (float)WZSPOT_RATE);
-        g_volume = IniFloat(L"station", L"volume", 1.2f, 0, 4);
+        g_volume = IniFloat(L"station", L"volume", 1.15f, 0, 4);
         g_playPause = IniFloat(L"station", L"playpause", 1, 0, 1) >= 0.5f;
         g_rattleOn = IniFloat(L"rattle", L"on", 1, 0, 1) >= 0.5f;
-        g_rattle.recordedLevel = IniFloat(L"rattle", L"level", 2.4f, 0, 4);
+        g_rattle.recordedLevel = IniFloat(L"rattle", L"level", 2.7f, 0, 4);
         g_rattle.hitAt = IniFloat(L"rattle", L"hit", 0.3f, 0.05f, 1);
         g_rattle.rearmAt = g_rattle.hitAt * 0.5f;
         float maxBpm = IniFloat(L"rattle", L"maxbpm", 180, 60, 400);
