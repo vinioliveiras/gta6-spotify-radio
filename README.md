@@ -10,7 +10,8 @@ time with the music's bass.
 - **Play/pause with the radio.** Tuning in or turning the radio on plays Spotify; switching station or turning the
   radio off pauses it (`[station] playpause=0` turns this off).
 - **Trunk rattle.** A recorded rattle of a car's trunk plays on the kicks and bass notes, once per note, and keeps
-  shaking with a long bass note, fading out with it. It measures the bass against
+  shaking with a long bass note, fading out with it. It follows each song's tempo, so a messy bass can't stack
+  rattles closer than about an eighth note. It measures the bass against
   the song's own bass level, so Spotify's equalizer (bass boost) doesn't make it buzz all the time, and it stays
   quiet on vocals and parts with no bass.
 - **Spotify stays quiet on your speakers** while the station is tuned in, and comes back when you switch station or
@@ -48,6 +49,8 @@ On the first start the mod writes `mods\spotify-radio.ini`. Changes apply within
 | `[rattle]` | `on` | `1` | The trunk rattle on/off. |
 | `[rattle]` | `level` | `2.4` | How loud the rattle is. |
 | `[rattle]` | `hit` | `0.3` | How strong a bass hit must be to shake the trunk (lower = more sensitive). |
+| `[rattle]` | `maxbpm` | `180` | The fastest tempo it follows: two rattles are at least an eighth note of it apart. |
+| `[rattle]` | `tempo` | `1` | 1: also follow each song's own tempo (found from the bass, 85-180 BPM). 0: only `maxbpm`. |
 | `[rattle]` | `adaptive` | `1` | 1: follow the beats relative to the song's own bass. 0: fixed levels (older behaviour). |
 
 ## Known limitations
@@ -72,7 +75,8 @@ On the first start the mod writes `mods\spotify-radio.ini`. Changes apply within
   texture factory over our pixels. This method comes from
   [c4k3ss/GTA-VI-Spotify-Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) (MIT).
 - **Rattle:** `src/rattle.cpp`, a bass follower (lowpass, ~20 ms power, onset detection against the song's own
-  bass average, a gate on the bass's share of the sound) driving a recorded trunk sample.
+  bass average, a gate on the bass's share of the sound, a tempo tracker from the autocorrelation of the bass
+  onsets) driving a recorded trunk sample.
 
 ## Building
 
