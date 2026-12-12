@@ -15,4 +15,5 @@ namespace radio
     // status for the log: bit0 app running, bit1 capture live, bit2 sound in the last second
     int Status();
     void SetRattle(bool on);
+    void LogRattle();
 }

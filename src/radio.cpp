@@ -162,6 +162,15 @@ namespace radio
     bool PlayPause() { return g_playPause; }
 
     void SetRattle(bool on) { g_rattleForced = !on; }
+    // the rattle's counts since the last call (the Watch thread, every ~10 s while the station plays)
+    void LogRattle()
+    {
+        static int hits, kicks, off;
+        int h = g_rattle.hits, k = g_rattle.kicks, o = g_rattle.offGrid;
+        if (h == hits && k == kicks && o == off) return;
+        Log("rattle: %d hits, %d kicks, %d bass notes left out; %.1f BPM", h - hits, k - kicks, o - off, g_rattle.Bpm());
+        hits = h; kicks = k; off = o;
+    }
 
     void Render(float* out, int frames)
     {

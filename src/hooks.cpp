@@ -506,7 +506,7 @@ namespace
 
         icon::Start(g_base, g_stamp);
         // tuned in / out: duck Spotify on the speakers while the station plays
-        int last = -2, applied = -1, vehicle = -1;
+        int last = -2, applied = -1, vehicle = -1, tick = 0;
         DWORD changed = 0;
         for (;;) {
             Sleep(100);
@@ -520,6 +520,7 @@ namespace
             }
             uint8_t* st = (uint8_t*)g_station;
             int slot = st ? *(volatile int*)(st + StSlot) : -1;
+            if (slot >= 0 && ++tick % 100 == 0) radio::LogRattle();
             if (slot != last) {
                 if (st) Log("station: slot %d", slot);
                 radio::SetListening(slot >= 0);

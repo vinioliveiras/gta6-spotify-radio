@@ -176,22 +176,23 @@ void Rattle::Frame()
     float pLo = std::max(0.0f, dLo), pHi = std::max(0.0f, dHi);
     loMean += (pLo - loMean) * kA; loSq += (pLo * pLo - loSq) * kA;
     hiMean += (pHi - hiMean) * kA; hiSq += (pHi * pHi - hiSq) * kA;
-    float thrLo = std::max(0.8f, loMean + 2.5f * sqrtf(std::max(0.0f, loSq - loMean * loMean)));
+    float thrLo = std::max(0.5f, loMean + 1.5f * sqrtf(std::max(0.0f, loSq - loMean * loMean)));
     float thrHi = std::max(0.5f, hiMean + 2.5f * sqrtf(std::max(0.0f, hiSq - hiMean * hiMean)));
 
     if (dHi > thrHi) { if (hiAgo > 3) hiPeak = 0; hiAgo = 0; hiPeak = std::max(hiPeak, dHi); } else hiAgo++;
     static const int Wait = 3;            // frames a low rise waits for its click (~16 ms)
     if (dLo > thrLo && loAgo > Wait + 2) { loAgo = 0; loPeak = dLo; loMin = lgLo - before; minLoAgo = 1; }
     else { loAgo++; if (loAgo <= Wait) loPeak = std::max(loPeak, dLo); }
+    // a low rise is a kick when any of these vouches for it: a click with it, its place on this song's grid, a rise
+    // out of near silence, or (no grid yet) nothing against it. Only a rise with no click, off the grid, over a
+    // bass that is already sounding is a bass line's note
     if (minLoAgo && loAgo <= Wait) {
         bool click = hiAgo <= Wait;
-        bool alone = loAgo == Wait && loMin > 2.8f && loPeak >= 2.0f * thrLo;   // 12 dB out of near silence, strong
-        if (click || alone) {
-            minLoAgo = 0;
-            float strength = loPeak / thrLo;
-            if (!(grid && tempo && gridOk) || OnGrid((double)(frameIdx - loAgo), strength, thrLo)) { kicks++; kickLatch = 0.04f; }
-            else offGrid++;
-        } else if (loAgo == Wait) { minLoAgo = 0; noClick++; }
+        bool ready = grid && tempo && gridOk && frameIdx - gridSince >= (long long)(3.0f * fps);
+        bool placed = ready && OnGrid((double)(frameIdx - loAgo), loPeak / thrLo, thrLo);
+        bool clean = loMin > 2.8f;
+        if (click || placed || (loAgo == Wait && (clean || !ready))) { minLoAgo = 0; kicks++; kickLatch = 0.06f; }
+        else if (loAgo == Wait) { minLoAgo = 0; offGrid++; }
     }
 
     // the tempo's onset signal: low rises, counted fully where a click comes with them
@@ -218,7 +219,6 @@ bool Rattle::OnGrid(double at, float strength, float)
     double n = floor(q + 0.5);
     float off = (float)(fabs(q - n) * gridL / 4.0);            // frames off the nearest sixteenth
     float tol = std::max(0.025f * fps, 0.3f * gridL / 4.0f);
-    if (frameIdx - gridSince < (long long)(3.0f * fps)) return true;    // a grid not yet settled refuses nothing
     float hmax = 0;
     for (float h : slotH) hmax = std::max(hmax, h);
     int slot = (int)(((long long)n % 16 + 16) % 16);
@@ -437,7 +437,7 @@ void Rattle::Process(float* data, int frames, int channels)
         minSince = std::min(minSince, rawA);
         if ((gc < rearmAt || fast < slow * rearmRatio) && (!adaptive || rawA >= 2.5f * minSince)) armed = true;
         float gap = (adaptive && tempo && beat > 0) ? std::max(minGap, 0.45f * beat) : minGap;
-        bool onsetNow = (adaptive && percussive) ? kickLatch > 0 && fast > slow * rearmRatio : fast > slow * onsetRatio;
+        bool onsetNow = (adaptive && percussive) ? kickLatch > 0 : fast > slow * onsetRatio;
         if (armed && big && gc >= hitAt && onsetNow && sinceHit >= gap) { armed = false; kickLatch = 0; hitRaw = rawA; minSince = rawA; Hit(); hits++; }
         else if (!adaptive && gc >= hitAt && sinceHit >= minGap && !Playing()) { Hit(); hits++; }     // a slow swell: it starts
         else if (live > (adaptive ? 0.1f : 0.01f)) Loop();                   // a long bass note: the buzz goes on
