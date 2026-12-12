@@ -93,6 +93,178 @@ void Rattle::Setup(float sampleRate)
     kPow = 1.0f - expf(-1.0f / (0.012f * rate));       // bass power over ~12 ms
     kHold = expf(-1.0f / (0.025f * rate));               // a bass cycle held (25 ms)
     step = clipRate / rate;
+    // the spectrum's frames: the low band (30..150 Hz) and the band of a beater's click (180 Hz..3 kHz; the hats and
+    // cymbals above it come on every off-beat and would vouch for any bass note)
+    fps = rate / Hop;
+    float bh = rate / Fft;
+    loA = std::max(1, (int)lroundf(30.0f / bh)); loB = std::max(loA, (int)lroundf(150.0f / bh));
+    hiA = std::max(loB + 1, (int)lroundf(180.0f / bh)); bins = std::min(Fft / 2, (int)lroundf(3000.0f / bh)) + 1;
+    ring.assign(Fft, 0.0f); win.resize(Fft); magHist.assign((size_t)Past * bins, 0.0f);
+    re.resize(Fft); im.resize(Fft); mag.assign(bins, 0.0f); harm.assign(bins, 0.0f); perc.assign(bins, 0.0f);
+    for (int i = 0; i < Fft; i++) win[i] = 0.5f - 0.5f * cosf(2.0f * kPi * i / Fft);
+    ringPos = hopN = histPos = 0;
+    onsetPos = onsetCount = tempoTick = 0;
+    beat = candidate = 0; gridOk = false;
+}
+
+// the magnitudes of the last Fft samples, windowed (bins 0..bins-1)
+void Rattle::Spectrum()
+{
+    for (int i = 0; i < Fft; i++) { re[i] = ring[(ringPos + i) % Fft] * win[i]; im[i] = 0.0f; }
+    for (int i = 1, j = 0; i < Fft; i++) {
+        int bit = Fft >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
+    }
+    for (int len = 2; len <= Fft; len <<= 1) {
+        float a = -2.0f * kPi / len, wr = cosf(a), wi = sinf(a);
+        for (int i = 0; i < Fft; i += len) {
+            float cr = 1.0f, ci = 0.0f;
+            for (int k = 0; k < len / 2; k++) {
+                int u = i + k, v = u + len / 2;
+                float tr = re[v] * cr - im[v] * ci, ti = re[v] * ci + im[v] * cr;
+                re[v] = re[u] - tr; im[v] = im[u] - ti; re[u] += tr; im[u] += ti;
+                float nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr;
+            }
+        }
+    }
+    for (int b = 0; b < bins; b++) mag[b] = sqrtf(re[b] * re[b] + im[b] * im[b]);
+}
+
+static float Median(float* v, int n)
+{
+    std::nth_element(v, v + n / 2, v + n);
+    return v[n / 2];
+}
+
+// one frame: the low band's rise, the percussive burst over the click band, a kick where both come together
+void Rattle::Frame()
+{
+    Spectrum();
+    std::copy(mag.begin(), mag.end(), magHist.begin() + (size_t)histPos * bins);
+    histPos = (histPos + 1) % Past;
+    float t[2 * Band + 1];
+    float eLo = 0, eHi = 0;
+    for (int b = loA; b <= loB; b++) eLo += mag[b] * mag[b];
+    for (int b = hiA; b < bins; b++) {
+        // HPSS: what holds over time (the median of the last frames) is harmonic, what spreads over frequency (the
+        // median across neighbouring bins) is percussive; the soft mask keeps the percussive share
+        float h[Past];
+        for (int k = 0; k < Past; k++) h[k] = magHist[(size_t)k * bins + b];
+        float H = Median(h, Past);
+        int n = 0;
+        for (int c = std::max(0, b - Band); c <= std::min(bins - 1, b + Band); c++) t[n++] = mag[c];
+        float P = Median(t, n);
+        float m = P * P / (P * P + H * H + 1e-12f);
+        eHi += m * mag[b] * mag[b];
+    }
+    float lgLo = logf(eLo + 1e-9f), lgHi = logf(eHi + 1e-9f);
+    float dLo = lgLo - loLog[3], dHi = lgHi - hiLog[2];
+    for (int k = 3; k > 0; k--) loLog[k] = loLog[k - 1];
+    loLog[0] = lgLo;
+    for (int k = 2; k > 0; k--) hiLog[k] = hiLog[k - 1];
+    hiLog[0] = lgHi;
+    // the lowest low band 20..60 ms ago: a note that starts out of silence (an 808 that is the kick) against a line
+    for (int k = 11; k > 0; k--) loMinHist[k] = loMinHist[k - 1];
+    loMinHist[0] = lgLo;
+    float before = loMinHist[4];
+    for (int k = 5; k < 12; k++) before = std::min(before, loMinHist[k]);
+
+    // thresholds over the song's last ~2 s
+    float kA = 1.0f / (2.0f * fps);
+    float pLo = std::max(0.0f, dLo), pHi = std::max(0.0f, dHi);
+    loMean += (pLo - loMean) * kA; loSq += (pLo * pLo - loSq) * kA;
+    hiMean += (pHi - hiMean) * kA; hiSq += (pHi * pHi - hiSq) * kA;
+    float thrLo = std::max(0.8f, loMean + 2.5f * sqrtf(std::max(0.0f, loSq - loMean * loMean)));
+    float thrHi = std::max(0.5f, hiMean + 2.5f * sqrtf(std::max(0.0f, hiSq - hiMean * hiMean)));
+
+    if (dHi > thrHi) { if (hiAgo > 3) hiPeak = 0; hiAgo = 0; hiPeak = std::max(hiPeak, dHi); } else hiAgo++;
+    static const int Wait = 3;            // frames a low rise waits for its click (~16 ms)
+    if (dLo > thrLo && loAgo > Wait + 2) { loAgo = 0; loPeak = dLo; loMin = lgLo - before; minLoAgo = 1; }
+    else { loAgo++; if (loAgo <= Wait) loPeak = std::max(loPeak, dLo); }
+    if (minLoAgo && loAgo <= Wait) {
+        bool click = hiAgo <= Wait;
+        bool alone = loAgo == Wait && loMin > 2.8f && loPeak >= 2.0f * thrLo;   // 12 dB out of near silence, strong
+        if (click || alone) {
+            minLoAgo = 0;
+            float strength = loPeak / thrLo;
+            if (!(grid && tempo && gridOk) || OnGrid((double)(frameIdx - loAgo), strength, thrLo)) { kicks++; kickLatch = 0.04f; }
+            else offGrid++;
+        } else if (loAgo == Wait) { minLoAgo = 0; noClick++; }
+    }
+
+    // the tempo's onset signal: low rises, counted fully where a click comes with them
+    float clickShare = std::clamp((hiAgo <= Wait ? hiPeak : 0.0f) / thrHi, 0.0f, 1.0f);
+    float v = pLo * (0.25f + 0.75f * clickShare);
+    Onset(v);
+    // the bar's sixteenth places: where this song's onsets fall
+    if (gridOk) {
+        float dec = expf(-1.0f / (8.0f * fps));
+        for (float& h : slotH) h *= dec;
+        double q = (frameIdx - gridOrigin) / (gridL / 4.0);
+        double n = floor(q + 0.5);
+        float w = (float)std::max(0.0, 1.0 - fabs(q - n) * 2.0);
+        int slot = (int)(((long long)n % 16 + 16) % 16);
+        slotH[slot] += v * w;
+    }
+    frameIdx++;
+}
+
+// an onset at frame `at` against the grid: near a sixteenth this song's kicks use, or strong enough to stand alone
+bool Rattle::OnGrid(double at, float strength, float)
+{
+    double q = (at - gridOrigin) / (gridL / 4.0);
+    double n = floor(q + 0.5);
+    float off = (float)(fabs(q - n) * gridL / 4.0);            // frames off the nearest sixteenth
+    float tol = std::max(0.025f * fps, 0.3f * gridL / 4.0f);
+    if (frameIdx - gridSince < (long long)(3.0f * fps)) return true;    // a grid not yet settled refuses nothing
+    float hmax = 0;
+    for (float h : slotH) hmax = std::max(hmax, h);
+    int slot = (int)(((long long)n % 16 + 16) % 16);
+#ifdef RATTLE_TRACE
+    printf("t %.2f str %.2f off %.2f/%.2f slot %d rel %.2f\n", at / fps, strength, off, tol, slot, hmax > 0 ? slotH[slot] / hmax : -1.0f);
+#endif
+    if (off > tol) return strength >= 2.5f;
+    if (hmax <= 0) return true;
+    return slotH[slot] >= 0.2f * hmax || strength >= 1.8f;
+}
+
+void Rattle::Onset(float v)
+{
+    onset[onsetPos] = v;
+    onsetPos = (onsetPos + 1) % OnsetFrames;
+    if (onsetCount < OnsetFrames) onsetCount++;
+    if (++tempoTick >= (int)(fps / 2)) { tempoTick = 0; Tempo(); }
+}
+
+// the beat's phase: the offset whose beats line up with the most onset over the last seconds
+void Rattle::Phase()
+{
+    if (beat <= 0) { gridOk = false; return; }
+    const int n = std::min(onsetCount, (int)(6.0f * fps));
+    float L = beat * fps;
+    float o[OnsetFrames];
+    for (int i = 0; i < n; i++) o[i] = onset[(onsetPos - n + i + OnsetFrames) % OnsetFrames];
+    int steps = (int)ceilf(L);
+    float best = -1, sum = 0; int bestP = 0;
+    for (int p = 0; p < steps; p++) {
+        float sc = 0;
+        for (float x = n - 1 - (float)p; x >= 1; x -= L) {
+            int i = (int)lroundf(x);
+            float a = i + 1 < n ? o[i + 1] : 0.0f, b = i + 2 < n ? o[i + 2] : 0.0f;
+            sc += o[i] + 0.6f * (o[i - 1] + a) + 0.25f * ((i >= 2 ? o[i - 2] : 0.0f) + b);
+        }
+        sum += sc;
+        if (sc > best) { best = sc; bestP = p; }
+    }
+    if (sum <= 0 || best < 1.3f * sum / steps) { gridOk = false; return; }
+    double last = (double)frameIdx - 1;                 // the newest onset's frame
+    double origin = last - bestP;
+    bool same = gridOk && fabsf(L - gridL) <= 0.08f * gridL;
+    if (same) origin += L * floor((gridOrigin - origin) / L + 0.5);   // the same bar's places: the nearest beat to the old one
+    else { for (float& h : slotH) h = 0; gridSince = frameIdx; }
+    gridOrigin = origin; gridL = L; gridOk = true;
 }
 
 void Rattle::Hit()
@@ -160,32 +332,35 @@ void Rattle::Advance()
 // tempo loses), taken once the same period shows twice in a row.
 void Rattle::Tempo()
 {
-    if (onsetCount < OnsetFrames / 2) return;
-    const int n = onsetCount;
+    if (onsetCount < (int)(3.0f * fps)) return;
+    const int n = std::min(onsetCount, (int)(6.0f * fps));
     float o[OnsetFrames], m = 0;
     for (int i = 0; i < n; i++) { o[i] = onset[(onsetPos - n + i + OnsetFrames) % OnsetFrames]; m += o[i]; }
     m /= n;
     float ac0 = 0;
     for (int i = 0; i < n; i++) { o[i] -= m; ac0 += o[i] * o[i]; }
     if (ac0 <= 1e-6f) return;
-    int lo = (int)(6000.0f / 180), hi = (int)(6000.0f / 85);
+    const float perMin = 60.0f * fps;
+    int lo = (int)(perMin / 180), hi = (int)(perMin / 85);
     float best = 0; int bestL = 0;
     for (int L = lo; L <= hi; L++) {
         float ac = 0;
         for (int i = L; i < n; i++) ac += o[i] * o[i - L];
-        float d = log2f(6000.0f / L / 125.0f) / 0.6f;
+        float d = log2f(perMin / L / 125.0f) / 0.6f;
         float s = ac * expf(-0.5f * d * d);
         if (s > best) { best = s; bestL = L; }
     }
-    if (!bestL || best / ac0 < 0.08f) { candidate = 0; return; }
-    float period = bestL / 100.0f;
+    if (!bestL || best / ac0 < 0.08f) { candidate = 0; Phase(); return; }
+    float period = bestL / fps;
     if (candidate > 0 && fabsf(period - candidate) <= 0.08f * candidate) beat = beat > 0 && fabsf(period - beat) <= 0.08f * beat ? beat * 0.7f + period * 0.3f : period;
     candidate = period;
+    if (percussive && grid) Phase();
 }
 
 void Rattle::Process(float* data, int frames, int channels)
 {
     if (clip.empty() || channels <= 0) return;
+    fps = (adaptive && percussive) ? rate / Hop : 100.0f;
     float peak = 0;
     const float dt = 1.0f / rate;
     for (int i = 0; i < frames; i++) {
@@ -209,16 +384,18 @@ void Rattle::Process(float* data, int frames, int channels)
             peakB = a > peakB ? a : std::max(peakB * kPeakB, peakFloor);
             big = a >= peakShare * peakB;
             rawA = a;
+            if (percussive) {
+                ring[ringPos] = mono; ringPos = (ringPos + 1) % Fft;
+                if (++hopN >= Hop) { hopN = 0; Frame(); }
+                kickLatch -= dt;
+            }
             // the tempo: the bass's power rise over 10 ms frames
-            frameSum += low * low;
-            if (++frameN >= (int)(rate / 100)) {
+            else if ((frameSum += low * low), ++frameN >= (int)(rate / 100)) {
                 float lg = logf(frameSum / frameN + 1e-7f);
-                onset[onsetPos] = std::max(0.0f, lg - prevLog);
+                float v = std::max(0.0f, lg - prevLog);
                 prevLog = lg;
-                onsetPos = (onsetPos + 1) % OnsetFrames;
-                if (onsetCount < OnsetFrames) onsetCount++;
                 frameN = 0; frameSum = 0;
-                if (++tempoTick >= 50) { tempoTick = 0; Tempo(); }
+                Onset(v);
             }
             pow40 += (low * low - pow40) * kPow40;
             // a kick holds its low end for tens of ms; a voice's plosive or an effect's thump is gone in ~10 ms. 50 ms
@@ -260,7 +437,8 @@ void Rattle::Process(float* data, int frames, int channels)
         minSince = std::min(minSince, rawA);
         if ((gc < rearmAt || fast < slow * rearmRatio) && (!adaptive || rawA >= 2.5f * minSince)) armed = true;
         float gap = (adaptive && tempo && beat > 0) ? std::max(minGap, 0.45f * beat) : minGap;
-        if (armed && big && gc >= hitAt && fast > slow * onsetRatio && sinceHit >= gap) { armed = false; hitRaw = rawA; minSince = rawA; Hit(); hits++; }
+        bool onsetNow = (adaptive && percussive) ? kickLatch > 0 && fast > slow * rearmRatio : fast > slow * onsetRatio;
+        if (armed && big && gc >= hitAt && onsetNow && sinceHit >= gap) { armed = false; kickLatch = 0; hitRaw = rawA; minSince = rawA; Hit(); hits++; }
         else if (!adaptive && gc >= hitAt && sinceHit >= minGap && !Playing()) { Hit(); hits++; }     // a slow swell: it starts
         else if (live > (adaptive ? 0.1f : 0.01f)) Loop();                   // a long bass note: the buzz goes on
         if (adaptive && sinceHit > 0.03f && live < 0.08f && gf_prev <= 0.06f)                     // the bass is gone: the metal stops

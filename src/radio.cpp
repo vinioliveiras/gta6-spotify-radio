@@ -57,6 +57,10 @@ namespace radio
         "maxbpm=180\r\n"
         "; 1: also follow each song's own tempo (two rattles at least about an eighth note of it apart)\r\n"
         "tempo=1\r\n"
+        "; 1: a kick is a low rise with a percussive click (a harmonic/percussive split): a bass line alone does not rattle\r\n"
+        "hpss=1\r\n"
+        "; 1: follow the beat's grid: onsets off the places where this song's kicks fall must be much stronger\r\n"
+        "grid=1\r\n"
 
         "; 1: the rattle follows the beats against the music's own bass level, so an equalizer that lifts the bass\r\n"
 
@@ -91,9 +95,11 @@ namespace radio
         g_rattle.minGap = 30.0f / maxBpm;                  // an eighth note at the fastest tempo
         g_rattle.tempo = IniFloat(L"rattle", L"tempo", 1, 0, 1) >= 0.5f;
         g_rattle.adaptive = IniFloat(L"rattle", L"adaptive", 1, 0, 1) >= 0.5f;
-        Log("settings: volume %.2f, eq %s preamp %.1f [%.1f %.1f %.1f %.1f %.1f %.1f] dB, rattle %s level %.2f hit %.2f maxbpm %.0f adaptive %d",
+        g_rattle.percussive = IniFloat(L"rattle", L"hpss", 1, 0, 1) >= 0.5f;
+        g_rattle.grid = IniFloat(L"rattle", L"grid", 1, 0, 1) >= 0.5f;
+        Log("settings: volume %.2f, eq %s preamp %.1f [%.1f %.1f %.1f %.1f %.1f %.1f] dB, rattle %s level %.2f hit %.2f maxbpm %.0f adaptive %d hpss %d grid %d",
             (float)g_volume, s.on ? "on" : "off", s.preampDb, s.gainDb[0], s.gainDb[1], s.gainDb[2], s.gainDb[3], s.gainDb[4], s.gainDb[5],
-            g_rattleOn ? "on" : "off", g_rattle.recordedLevel, g_rattle.hitAt, 30.0f / g_rattle.minGap, (int)g_rattle.adaptive);
+            g_rattleOn ? "on" : "off", g_rattle.recordedLevel, g_rattle.hitAt, 30.0f / g_rattle.minGap, (int)g_rattle.adaptive, (int)g_rattle.percussive, (int)g_rattle.grid);
     }
 
     static FILETIME IniTime()
