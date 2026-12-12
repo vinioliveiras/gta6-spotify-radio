@@ -429,6 +429,8 @@ namespace
         return best;
     }
 
+    bool InVehicle();
+
     DWORD WINAPI Watch(LPVOID)
     {
         // the title is mapped after the mods load: look for it, wait for its code to be in place, find what we use
@@ -504,11 +506,18 @@ namespace
 
         icon::Start(g_base, g_stamp);
         // tuned in / out: duck Spotify on the speakers while the station plays
-        int last = -2, applied = -1;
+        int last = -2, applied = -1, vehicle = -1;
         DWORD changed = 0;
         for (;;) {
             Sleep(100);
             if (g_station) icon::Keep();
+            // the trunk rattle only in a vehicle: never on foot
+            int inVehicle = InVehicle() ? 1 : 0;
+            if (inVehicle != vehicle) {
+                radio::SetRattle(inVehicle);
+                if (vehicle >= 0) Log("rattle: %s", inVehicle ? "in a vehicle, on" : "out of the vehicle, off");
+                vehicle = inVehicle;
+            }
             uint8_t* st = (uint8_t*)g_station;
             int slot = st ? *(volatile int*)(st + StSlot) : -1;
             if (slot != last) {
@@ -527,6 +536,21 @@ namespace
                 applied = want;
             }
         }
+    }
+}
+
+namespace
+{
+    // the radio's player emitter (re-work notes section 2): g_radio+0xF90 points at the vehicle's radio emitter while
+    // the player is in a vehicle, and is null on foot. Without the radio pointer, the rattle stays on.
+    bool InVehicle()
+    {
+        if (!g_radioPtr) return true;
+        uint8_t* radio = *g_radioPtr;
+        if (!radio) return false;
+        uint64_t v = 0;
+        __try { v = *(volatile const uint64_t*)(radio + 0xF90); } __except (1) { return true; }
+        return v != 0;
     }
 }
 
