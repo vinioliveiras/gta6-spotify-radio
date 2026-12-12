@@ -161,8 +161,12 @@ void Rattle::Frame()
         eHi += m * mag[b] * mag[b];
     }
     float lgLo = logf(eLo + 1e-9f), lgHi = logf(eHi + 1e-9f);
-    float dLo = lgLo - loLog[3], dHi = lgHi - hiLog[2];
-    for (int k = 3; k > 0; k--) loLog[k] = loLog[k - 1];
+    // the low rise against the lowest of the last ~32 ms: the 21 ms window spreads a kick's attack over several frames,
+    // and a kick over a bass floor rises less per frame than one out of silence
+    float floorLo = loLog[0];
+    for (int k = 1; k < 6; k++) floorLo = std::min(floorLo, loLog[k]);
+    float dLo = lgLo - floorLo, dHi = lgHi - hiLog[2];
+    for (int k = 6; k > 0; k--) loLog[k] = loLog[k - 1];
     loLog[0] = lgLo;
     for (int k = 2; k > 0; k--) hiLog[k] = hiLog[k - 1];
     hiLog[0] = lgHi;
@@ -177,22 +181,37 @@ void Rattle::Frame()
     float pLo = std::max(0.0f, dLo), pHi = std::max(0.0f, dHi);
     loMean += (pLo - loMean) * kA; loSq += (pLo * pLo - loSq) * kA;
     hiMean += (pHi - hiMean) * kA; hiSq += (pHi * pHi - hiSq) * kA;
-    float thrLo = std::max(0.5f, loMean + 1.5f * sqrtf(std::max(0.0f, loSq - loMean * loMean)));
+    // (capped: the huge rises of kicks out of silence must not lift it over the kicks that land on a bass floor)
+    float thrLo = std::clamp(loMean + 1.5f * sqrtf(std::max(0.0f, loSq - loMean * loMean)), 0.5f, 0.9f);
     float thrHi = std::max(0.5f, hiMean + 2.5f * sqrtf(std::max(0.0f, hiSq - hiMean * hiMean)));
 
+#ifdef RATTLE_TRACE
+    if (dLo > 0.3f) printf("rise %.3f dLo %.2f thr %.2f loAgo %d\n", frameIdx / fps, dLo, thrLo, loAgo);
+#endif
     if (dHi > thrHi) { if (hiAgo > 3) hiPeak = 0; hiAgo = 0; hiPeak = std::max(hiPeak, dHi); } else hiAgo++;
     static const int Wait = 3;            // frames a low rise waits for its click (~16 ms)
-    if (dLo > thrLo && loAgo > Wait + 2) { loAgo = 0; loPeak = dLo; loMin = lgLo - before; minLoAgo = 1; }
-    else { loAgo++; if (loAgo <= Wait) loPeak = std::max(loPeak, dLo); }
+    // (a much stronger rise inside the refractory time is the real kick after a small lead-in: it starts over)
+    if (dLo > thrLo && (loAgo > Wait + 19 || (loAgo > Wait && dLo > 2.0f * std::max(loPeak, thrLo)))) { loAgo = 0; loPeak = dLo; loBefore = before; loMin = lgLo - before; minLoAgo = 1; }
+    else { loAgo++; if (loAgo <= Wait) { loPeak = std::max(loPeak, dLo); loMin = std::max(loMin, lgLo - loBefore); } }
     // a low rise is a kick when any of these vouches for it: a click with it, its place on this song's grid, a rise
     // out of near silence, or (no grid yet) nothing against it. Only a rise with no click, off the grid, over a
     // bass that is already sounding is a bass line's note
     if (minLoAgo && loAgo <= Wait) {
         bool click = hiAgo <= Wait;
-        bool ready = grid && tempo && gridOk && frameIdx - gridSince >= (long long)(3.0f * fps);
+        bool ready = grid && tempo && gridOk && frameIdx - gridSince >= (long long)(3.0f * fps) && gridTrust > 0.6f;
         bool placed = ready && OnGrid((double)(frameIdx - loAgo), loPeak / thrLo, thrLo);
         bool clean = loMin > 2.8f;
-        if (click || placed || (loAgo == Wait && (clean || !ready))) { minLoAgo = 0; kicks++; kickLatch = 0.06f; }
+#ifdef RATTLE_TRACE
+        printf("lo %.3f ago %d peak %.2f thr %.2f click %d placed %d clean %d (%.2f) ready %d\n", frameIdx / fps, loAgo, loPeak, thrLo, click, placed, clean, loMin, ready);
+#endif
+        // the grid's trust: how many sure kicks (a click or a rise out of silence) land on it. A wrong tempo (a half, a
+        // dotted beat) puts them off it, and then it refuses nothing
+        if ((click || clean) && gridOk && loAgo == 0) {
+            double q = ((double)(frameIdx - loAgo) - gridOrigin) / (gridL / 4.0);
+            float off = (float)(fabs(q - floor(q + 0.5)) * gridL / 4.0);
+            gridTrust += ((off <= std::max(0.025f * fps, 0.3f * gridL / 4.0f) ? 1.0f : 0.0f) - gridTrust) * 0.1f;
+        }
+        if (click || placed || (loAgo == Wait && (clean || !ready))) { minLoAgo = 0; kicks++; kickLatch = 0.08f; }
         else if (loAgo == Wait) { minLoAgo = 0; offGrid++; }
     }
 
@@ -264,7 +283,7 @@ void Rattle::Phase()
     double origin = last - bestP;
     bool same = gridOk && fabsf(L - gridL) <= 0.08f * gridL;
     if (same) origin += L * floor((gridOrigin - origin) / L + 0.5);   // the same bar's places: the nearest beat to the old one
-    else { for (float& h : slotH) h = 0; gridSince = frameIdx; }
+    else { for (float& h : slotH) h = 0; gridSince = frameIdx; gridTrust = 0; }
     gridOrigin = origin; gridL = L; gridOk = true;
 }
 
@@ -437,10 +456,16 @@ void Rattle::Process(float* data, int frames, int channels)
         // long 808 that wobbles or glides does not: one note, one rattle)
         minSince = std::min(minSince, rawA);
         if ((gc < rearmAt || fast < slow * rearmRatio) && (!adaptive || rawA >= 2.5f * minSince)) armed = true;
-        // adaptive: no spacing rule between rattles, only 60 ms so one kick does not fire twice
-        float gap = adaptive ? 0.06f : minGap;
+        // adaptive: no spacing rule between rattles, only 100 ms so one kick does not fire twice
+        float gap = adaptive ? 0.1f : minGap;
         bool onsetNow = (adaptive && percussive) ? kickLatch > 0 : fast > slow * onsetRatio;
-        if (armed && big && gc >= hitAt && onsetNow && sinceHit >= gap) { armed = false; kickLatch = 0; hitRaw = rawA; minSince = rawA; Hit(); hits++; }
+        // with the spectrum's kicks (one event per kick), the old re-arm rule is not needed: under a bass that never
+        // drops between kicks (an 808 line) it skipped every other kick
+        bool ready = (adaptive && percussive) ? true : armed;
+#ifdef RATTLE_TRACE
+        if (kickLatch > 0 && kickLatch <= dt * 1.5f) { if (!big) blkBig++; else if (gc < hitAt) blkLevel++; else if (sinceHit < gap) blkGap++; }
+#endif
+        if (ready && big && gc >= hitAt && onsetNow && sinceHit >= gap) { armed = false; kickLatch = 0; hitRaw = rawA; minSince = rawA; Hit(); hits++; }
         else if (!adaptive && gc >= hitAt && sinceHit >= minGap && !Playing()) { Hit(); hits++; }     // a slow swell: it starts
         else if (!adaptive && live > 0.01f) Loop();     // (old detector) a long bass note: the buzz goes on; adaptive: one rattle per kick, no tail
         // adaptive: the metal follows the kick and then fades out smoothly: once its low end has dropped to a third of

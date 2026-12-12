@@ -291,9 +291,25 @@ namespace
         if (k >= 0 && Ours(track)) { *out = g_now[k].artist; return; }
         g_origArtist(out, track);
     }
+    // diagnostics: the other stations' display labels, to see whether their names come through this lookup
+    std::atomic<uint32_t> g_diagLabels[64];
+    std::atomic<uint8_t> g_diagSeen[64];
+    void DiagLabel(uint32_t label)
+    {
+        for (auto& l : g_diagLabels) { uint32_t z = 0; if (l.load() == label || l.compare_exchange_strong(z, label)) return; }
+    }
     void* __fastcall HookFind(uint64_t* table, uint32_t label, uint8_t flag, uint64_t* keyOut)
     {
-        if (g_nameLabel && label == g_nameLabel) return &g_nameEntry;
+        for (int i = 0; i < 64; i++) {
+            uint32_t l = g_diagLabels[i].load();
+            if (!l) break;
+            if (l == label && !g_diagSeen[i].exchange(1)) Log("text: a station's name label 0x%08x looked up here", label);
+        }
+        if (g_nameLabel && label == g_nameLabel) {
+            static std::atomic<int> once{0};
+            if (!once.exchange(1)) Log("text: the wheel asked for our station's name");
+            return &g_nameEntry;
+        }
         if (g_nowCur.load() >= 0)
             for (auto& s : g_now) {
                 if (s.song && label == s.song) return &s.songEntry;
@@ -325,8 +341,9 @@ namespace
         for (uint16_t i = 0; table && i < count; i++)
             if (table[i].name == (ours ? g_srcHash : hash)) {
                 *out = table[i];
+                if (!ours) DiagLabel(table[i].display);
                 if (ours) { out->name = g_hash; out->display = g_nameLabel; SetIcon(out, table, count); }
-                if (ours && !g_infoAsked.exchange(1)) Log("info: the wheel asked for our station's name and icon");
+                if (ours && !g_infoAsked.exchange(1)) Log("info: the wheel asked for our station's name and icon (source display label 0x%08x)", table[i].display);
                 return;
             }
         if (ours) { out->name = g_hash; out->display = g_nameLabel; SetIcon(out, table, count); return; }
@@ -507,6 +524,7 @@ namespace
         icon::Start(g_base, g_stamp);
         // tuned in / out: duck Spotify on the speakers while the station plays
         int last = -2, applied = -1, vehicle = -1, tick = 0;
+        DWORD unduckAt = 0;             // 1: waiting for the pause; else the tick Spotify's volume is given back at
         DWORD changed = 0;
         for (;;) {
             Sleep(100);
@@ -523,10 +541,16 @@ namespace
             if (slot >= 0 && ++tick % 100 == 0) radio::LogRattle();
             if (slot != last) {
                 if (st) Log("station: slot %d", slot);
-                radio::SetListening(slot >= 0);
+                // tuned out while Spotify plays through us: keep it ducked until the pause has gone out (below), so
+                // its music does not come back on the speakers for the second Spotify takes to pause
+                if (slot >= 0) { radio::SetListening(true); unduckAt = 0; }
+                else if (radio::PlayPause() && applied == 1) unduckAt = 1;            // waits for the pause
+                else radio::SetListening(false);
                 last = slot;
                 changed = GetTickCount();
             }
+            if (unduckAt == 1 && GetTickCount() - changed > 3000) unduckAt = GetTickCount();   // no pause went out
+            if (unduckAt > 1 && GetTickCount() >= unduckAt) { radio::SetListening(false); unduckAt = 0; }
             // the radio's on/off (and changing station, leaving the car) plays / pauses Spotify, once the choice has
             // held for 0.4 s (scrolling through the wheel passes over the station); nothing before the first tune-in
             int want = slot >= 0 ? 1 : 0;
@@ -535,6 +559,7 @@ namespace
                 wzspot_media_cmd(want ? 1 : 2);
                 Log("spotify: %s", want ? "play" : "pause");
                 applied = want;
+                if (!want && unduckAt == 1) unduckAt = GetTickCount() + 700;     // Spotify's pause takes effect
             }
         }
     }
