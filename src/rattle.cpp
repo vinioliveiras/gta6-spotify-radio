@@ -84,7 +84,7 @@ void Rattle::Setup(float sampleRate)
     fadeStep = 1.0f / (0.015f * rate);                   // an older hit cut in 15 ms
     kHot = expf(-1.0f / (4.0f * rate));                  // the long term bass peak lets go over ~4 s
     kLiveDown = 1.0f - expf(-1.0f / (std::max(0.005f, release) * rate));
-    kLiveFast = 1.0f - expf(-1.0f / (0.12f * rate));    // adaptive: the metal fades out with the bass (~120 ms)
+    kLiveFast = 1.0f - expf(-1.0f / (0.07f * rate));    // adaptive: the metal fades out with the kick (~70 ms)
     kMean = 1.0f - expf(-1.0f / (2.5f * rate));          // the bass's average over ~2.5 s
     kMeanWarm = 1.0f - expf(-1.0f / (0.25f * rate));
     kShare = 1.0f - expf(-1.0f / (0.3f * rate));
@@ -436,11 +436,12 @@ void Rattle::Process(float* data, int frames, int channels)
         // long 808 that wobbles or glides does not: one note, one rattle)
         minSince = std::min(minSince, rawA);
         if ((gc < rearmAt || fast < slow * rearmRatio) && (!adaptive || rawA >= 2.5f * minSince)) armed = true;
-        float gap = (adaptive && tempo && beat > 0) ? std::max(minGap, 0.45f * beat) : minGap;
+        // adaptive: no spacing rule between rattles, only 60 ms so one kick does not fire twice
+        float gap = adaptive ? 0.06f : minGap;
         bool onsetNow = (adaptive && percussive) ? kickLatch > 0 : fast > slow * onsetRatio;
         if (armed && big && gc >= hitAt && onsetNow && sinceHit >= gap) { armed = false; kickLatch = 0; hitRaw = rawA; minSince = rawA; Hit(); hits++; }
         else if (!adaptive && gc >= hitAt && sinceHit >= minGap && !Playing()) { Hit(); hits++; }     // a slow swell: it starts
-        else if (live > (adaptive ? 0.1f : 0.01f)) Loop();                   // a long bass note: the buzz goes on
+        else if (!adaptive && live > 0.01f) Loop();     // (old detector) a long bass note: the buzz goes on; adaptive: one rattle per kick, no tail
         if (adaptive && sinceHit > 0.03f && live < 0.08f && gf_prev <= 0.06f)                     // the bass is gone: the metal stops
             for (int k = 0; k < Voices; k++) if (vOn[k]) vFade[k] = true;     // (no ringing tail, no quiet loops)
         float gf = std::clamp((fast - from) / (full - from), 0.0f, 1.0f);
