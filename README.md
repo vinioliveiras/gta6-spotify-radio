@@ -9,18 +9,19 @@ time with the music's bass.
   as the station's icon (the Spotify logo when a song has no cover), updated when the track changes.
 - **Play/pause with the radio.** Tuning in or turning the radio on plays Spotify; switching station or turning the
   radio off pauses it (`[station] playpause=0` turns this off).
-- **Trunk rattle.** A recorded rattle of a car's trunk plays on the kicks and bass notes, once per note, and keeps
-  shaking with a long bass note, fading out with it. It follows each song's tempo, so a messy bass can't stack
-  rattles closer than about an eighth note. It measures the bass against
-  the song's own bass level, so Spotify's equalizer (bass boost) doesn't make it buzz all the time, and it stays
-  quiet on vocals and parts with no bass.
+- **Trunk rattle, only in vehicles.** A recorded rattle of a car's trunk plays on each kick and fades out with it;
+  a new kick cuts the one before. On foot it stays off (`vehicleonly=0` plays it everywhere). Kicks are told from bass-line notes by a
+  harmonic/percussive split of the spectrum (a kick's low thump comes with its beater's click) and by the song's
+  own rhythm grid (the beat's phase and the sixteenth-note places where this song's kicks fall). It measures the
+  bass against the song's own bass level, so Spotify's equalizer (bass boost) doesn't make it buzz all the time,
+  and it stays quiet on vocals and parts with no bass.
 - **Spotify stays quiet on your speakers** while the station is tuned in, and comes back when you switch station or
   leave the car.
 
 ## Requirements
 
 - **GTA VI**, the Xbox Series dump, running on **VODKA** (or another emulator that loads `.dll` mods from a `mods`
-  folder next to its exe). Made and tested on VODKA v0.5.5 with game version 1.0.2.1. The mod finds what it needs in
+  folder next to its exe). Made and tested on VODKA v0.5.5 and v0.6.0 with game version 1.0.2.1. The mod finds what it needs in
   the game's code by byte patterns, so it also tries other versions; if something is not found, that part is
   turned off (it never guesses) and `spotify-radio.log` says what.
 - **The Spotify desktop app for Windows** (not the web player): the mod captures the sound of `Spotify.exe`.
@@ -49,9 +50,12 @@ On the first start the mod writes `mods\spotify-radio.ini`. Changes apply within
 | `[rattle]` | `on` | `1` | The trunk rattle on/off. |
 | `[rattle]` | `level` | `2.4` | How loud the rattle is. |
 | `[rattle]` | `hit` | `0.3` | How strong a bass hit must be to shake the trunk (lower = more sensitive). |
-| `[rattle]` | `maxbpm` | `180` | The fastest tempo it follows: two rattles are at least an eighth note of it apart. |
-| `[rattle]` | `tempo` | `1` | 1: also follow each song's own tempo (found from the bass, 85-180 BPM). 0: only `maxbpm`. |
+| `[rattle]` | `vehicleonly` | `1` | 1: the rattle only plays in a vehicle. 0: everywhere the station plays. |
+| `[rattle]` | `hpss` | `1` | 1: a low rise needs a click, its grid place or a rise out of silence to count as a kick. 0: any bass rise. |
+| `[rattle]` | `grid` | `1` | 1: learn each song's rhythm grid; a clickless rise off it is a bass note, not a kick. |
+| `[rattle]` | `tempo` | `1` | 1: find each song's tempo (85-180 BPM), which the grid needs. |
 | `[rattle]` | `adaptive` | `1` | 1: follow the beats relative to the song's own bass. 0: fixed levels (older behaviour). |
+| `[rattle]` | `maxbpm` | `180` | `adaptive=0` only: the fastest tempo it follows, two rattles at least an eighth note apart. |
 
 ## Known limitations
 
@@ -74,9 +78,13 @@ On the first start the mod writes `mods\spotify-radio.ini`. Changes apply within
   texture slot gets a texture of ours (the logo, or the album cover decoded with WIC), made with the game's own
   texture factory over our pixels. This method comes from
   [c4k3ss/GTA-VI-Spotify-Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) (MIT).
-- **Rattle:** `src/rattle.cpp`, a bass follower (lowpass, ~20 ms power, onset detection against the song's own
-  bass average, a gate on the bass's share of the sound, a tempo tracker from the autocorrelation of the bass
-  onsets) driving a recorded trunk sample.
+- **Rattle:** `src/rattle.cpp`, a bass follower (lowpass, ~20 ms power, levels against the song's own bass average,
+  a gate on the bass's share of the sound) driving a recorded trunk sample. Kicks come from a 1024-point spectrum
+  every 256 samples: the 30-150 Hz rise, and an HPSS split (medians over time = harmonic, across bins =
+  percussive) over 180 Hz-3 kHz for the click. A tempo tracker (autocorrelation of the onsets) and a beat-phase
+  search give a sixteenth-note grid whose places are weighted by how often this song's onsets land there.
+- **Vehicle only:** the radio's player emitter pointer is set while the player is in a vehicle; the rattle is off
+  while it is null.
 
 ## Building
 

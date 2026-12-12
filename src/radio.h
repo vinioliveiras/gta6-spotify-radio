@@ -16,4 +16,5 @@ namespace radio
     int Status();
     void SetRattle(bool on);
     void LogRattle();
+    bool VehicleOnly();
 }

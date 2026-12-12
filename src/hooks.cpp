@@ -511,8 +511,8 @@ namespace
         for (;;) {
             Sleep(100);
             if (g_station) icon::Keep();
-            // the trunk rattle only in a vehicle: never on foot
-            int inVehicle = InVehicle() ? 1 : 0;
+            // the trunk rattle only in a vehicle (unless [rattle] vehicleonly=0)
+            int inVehicle = (InVehicle() || !radio::VehicleOnly()) ? 1 : 0;
             if (inVehicle != vehicle) {
                 radio::SetRattle(inVehicle);
                 if (vehicle >= 0) Log("rattle: %s", inVehicle ? "in a vehicle, on" : "out of the vehicle, off");

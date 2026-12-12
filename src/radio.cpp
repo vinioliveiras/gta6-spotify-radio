@@ -17,7 +17,7 @@ namespace radio
 {
     static Rattle g_rattle;
     static Eq g_eq;
-    static std::atomic<bool> g_started{false}, g_listening{false}, g_rattleOn{true}, g_rattleForced{false};
+    static std::atomic<bool> g_started{false}, g_listening{false}, g_rattleOn{true}, g_rattleForced{false}, g_vehicleOnly{true};
     static std::wstring g_ini;
     static std::atomic<float> g_volume{1.2f};
     static std::atomic<bool> g_playPause{true};
@@ -59,6 +59,8 @@ namespace radio
         "tempo=1\r\n"
         "; 1: a kick is a low rise with a percussive click (a harmonic/percussive split): a bass line alone does not rattle\r\n"
         "hpss=1\r\n"
+        "; 1: the rattle only plays in a vehicle; 0: everywhere the station plays\r\n"
+        "vehicleonly=1\r\n"
         "; 1: follow the beat's grid: onsets off the places where this song's kicks fall must be much stronger\r\n"
         "grid=1\r\n"
 
@@ -97,9 +99,10 @@ namespace radio
         g_rattle.adaptive = IniFloat(L"rattle", L"adaptive", 1, 0, 1) >= 0.5f;
         g_rattle.percussive = IniFloat(L"rattle", L"hpss", 1, 0, 1) >= 0.5f;
         g_rattle.grid = IniFloat(L"rattle", L"grid", 1, 0, 1) >= 0.5f;
-        Log("settings: volume %.2f, eq %s preamp %.1f [%.1f %.1f %.1f %.1f %.1f %.1f] dB, rattle %s level %.2f hit %.2f maxbpm %.0f adaptive %d hpss %d grid %d",
+        g_vehicleOnly = IniFloat(L"rattle", L"vehicleonly", 1, 0, 1) >= 0.5f;
+        Log("settings: volume %.2f, eq %s preamp %.1f [%.1f %.1f %.1f %.1f %.1f %.1f] dB, rattle %s level %.2f hit %.2f maxbpm %.0f adaptive %d hpss %d grid %d vehicleonly %d",
             (float)g_volume, s.on ? "on" : "off", s.preampDb, s.gainDb[0], s.gainDb[1], s.gainDb[2], s.gainDb[3], s.gainDb[4], s.gainDb[5],
-            g_rattleOn ? "on" : "off", g_rattle.recordedLevel, g_rattle.hitAt, 30.0f / g_rattle.minGap, (int)g_rattle.adaptive, (int)g_rattle.percussive, (int)g_rattle.grid);
+            g_rattleOn ? "on" : "off", g_rattle.recordedLevel, g_rattle.hitAt, 30.0f / g_rattle.minGap, (int)g_rattle.adaptive, (int)g_rattle.percussive, (int)g_rattle.grid, (int)g_vehicleOnly.load());
     }
 
     static FILETIME IniTime()
@@ -162,6 +165,7 @@ namespace radio
     bool PlayPause() { return g_playPause; }
 
     void SetRattle(bool on) { g_rattleForced = !on; }
+    bool VehicleOnly() { return g_vehicleOnly; }
     // the rattle's counts since the last call (the Watch thread, every ~10 s while the station plays)
     void LogRattle()
     {
