@@ -40,7 +40,7 @@ public:
     int hits = 0;                    // (tests)
     float Live() const { return live; }
     float Bpm() const { return beat > 0 ? 60.0f / beat : 0; }
-    int kicks = 0, offGrid = 0, noClick = 0, blkBig = 0, blkLevel = 0, blkGap = 0;   // (tests) kicks found, onsets refused off the grid / for lack of a click
+    int kicks = 0, offGrid = 0, noClick = 0;   // (tests) kicks found, onsets refused off the grid / for lack of a click
 
 private:
     static const int Voices = 4;
@@ -73,17 +73,17 @@ private:
     std::vector<float> ring, win, magHist;      // the last Fft samples; the window; Past frames of magnitudes
     std::vector<float> re, im, mag, harm, perc;
     int ringPos = 0, hopN = 0, histPos = 0, bins = 0, loA = 1, loB = 3, hiA = 5;
-    float loLog[7] = {}, hiLog[3] = {};
+    float loLog[4] = {}, hiLog[3] = {};
     float loMean = 0, loSq = 0, hiMean = 0, hiSq = 0;
     int loAgo = 99, hiAgo = 99, minLoAgo = 0;
-    float loPeak = 0, hiPeak = 0, loMin = 0, loBefore = 0, loMinHist[12] = {};
+    float loPeak = 0, hiPeak = 0, loMin = 0, loMinHist[12] = {};
     long long frameIdx = 0;
     float kickLatch = 0;                        // s left to the last kick found
     void Frame();
     void Spectrum();
 
     // the grid: beat origin (in frames), beat length (frames), and how often each sixteenth of a 4-beat bar has an onset
-    double gridOrigin = 0; float gridL = 0; bool gridOk = false; long long gridSince = 0; float gridTrust = 0;
+    double gridOrigin = 0; float gridL = 0; bool gridOk = false; long long gridSince = 0;
     float slotH[16] = {};
     void Phase();
     bool OnGrid(double at, float strength, float thr);
