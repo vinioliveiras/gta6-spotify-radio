@@ -442,6 +442,11 @@ void Rattle::Process(float* data, int frames, int channels)
         if (armed && big && gc >= hitAt && onsetNow && sinceHit >= gap) { armed = false; kickLatch = 0; hitRaw = rawA; minSince = rawA; Hit(); hits++; }
         else if (!adaptive && gc >= hitAt && sinceHit >= minGap && !Playing()) { Hit(); hits++; }     // a slow swell: it starts
         else if (!adaptive && live > 0.01f) Loop();     // (old detector) a long bass note: the buzz goes on; adaptive: one rattle per kick, no tail
+        // adaptive: the metal lasts as long as the kick: once its low end has dropped to 60% of its peak (or after
+        // 160 ms at most), the hit is cut in 15 ms, so the recording's own long tail never rings on as a "reverb"
+        if (adaptive && Playing()) hitRaw = std::max(hitRaw, rawA);      // the kick's peak
+        if (adaptive && sinceHit > 0.04f && Playing() && (rawA < 0.6f * hitRaw || sinceHit > 0.16f))
+            for (int k = 0; k < Voices; k++) if (vOn[k]) vFade[k] = true;
         if (adaptive && sinceHit > 0.03f && live < 0.08f && gf_prev <= 0.06f)                     // the bass is gone: the metal stops
             for (int k = 0; k < Voices; k++) if (vOn[k]) vFade[k] = true;     // (no ringing tail, no quiet loops)
         float gf = std::clamp((fast - from) / (full - from), 0.0f, 1.0f);
