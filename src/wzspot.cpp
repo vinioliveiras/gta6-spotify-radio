@@ -241,7 +241,10 @@ static bool g_primed = false;
 static std::atomic<float> g_peak{0.0f};
 static float g_limGain = 0.0f;          // the capture thread's limiter gain (0: not started)
 static std::atomic<DWORD> g_lastSound{0}, g_lastPacket{0};
-static const size_t kPrime = 1920, kMax = 7200, kKeep = 3000;   // 40 ms to start, drop to 62 ms past 150 ms
+// 80 ms to start, drop to 125 ms past 300 ms: the title's mixer pulls in uneven bursts when the game runs slow, and a
+// tighter ring ran dry (a gap, then 40 ms of refill) or skipped ahead
+static const size_t kPrime = 3840, kMax = 14400, kKeep = 6000;
+static std::atomic<int> g_dry{0}, g_skip{0};
 
 static void RingPush(const float* d, size_t frames)
 {
@@ -406,7 +409,7 @@ extern "C" int wzspot_read(float* out, int frames)
 {
     std::lock_guard<std::mutex> lk(g_ringLock);
     size_t cap = g_ring.size() / 2;
-    if (g_rCount > kMax) { size_t drop = g_rCount - kKeep; g_rHead = (g_rHead + drop) % cap; g_rCount -= drop; }   // drift: skip ahead
+    if (g_rCount > kMax) { size_t drop = g_rCount - kKeep; g_rHead = (g_rHead + drop) % cap; g_rCount -= drop; g_skip++; }   // drift: skip ahead
     if (!g_primed) { if (g_rCount < kPrime) return 0; g_primed = true; }
     size_t n = std::min((size_t)frames, g_rCount);
     float pk = 0;
@@ -416,10 +419,11 @@ extern "C" int wzspot_read(float* out, int frames)
         pk = std::max(pk, std::max(fabsf(out[i * 2]), fabsf(out[i * 2 + 1])));
     }
     g_rHead = (g_rHead + n) % cap; g_rCount -= n;
-    if (n < (size_t)frames) g_primed = false;       // ran dry: refill a little before starting again
+    if (n < (size_t)frames) { g_primed = false; g_dry++; }   // ran dry: refill a little before starting again
     float o = g_peak; g_peak = std::max(pk, o * 0.995f);
     return (int)n;
 }
+extern "C" void wzspot_glitches(int* dry, int* skip) { *dry = g_dry.exchange(0); *skip = g_skip.exchange(0); }
 extern "C" long wzspot_last_error(void) { return g_err; }
 extern "C" int wzspot_buffered(void) { std::lock_guard<std::mutex> lk(g_ringLock); return (int)g_rCount; }
 extern "C" float wzspot_peak(void) { return g_peak; }

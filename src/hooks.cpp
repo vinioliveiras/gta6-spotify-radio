@@ -210,9 +210,22 @@ namespace
 
     int SlotOf(uint8_t* st) { return st ? *(volatile int*)(st + StSlot) : -1; }
 
+    std::atomic<long long> g_hookUs{0}, g_hookMaxUs{0}, g_hookBlocks{0};   // our work on the title's audio thread
+
+    void PullWork(void* submix);
     void __fastcall HookPull(void* submix)
     {
         g_origPull(submix);
+        LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
+        PullWork(submix);
+        QueryPerformanceCounter(&b);
+        static LARGE_INTEGER f; if (!f.QuadPart) QueryPerformanceFrequency(&f);
+        long long us = (b.QuadPart - a.QuadPart) * 1000000 / f.QuadPart;
+        { g_hookUs += us; g_hookBlocks++; long long m = g_hookMaxUs; while (us > m && !g_hookMaxUs.compare_exchange_weak(m, us)); }
+    }
+
+    void PullWork(void* submix)
+    {
         if (!g_radioS || !g_mixerPtr) return;
         uint8_t* mixer = *g_mixerPtr;
         if (!mixer) return;
@@ -650,6 +663,15 @@ namespace
             uint8_t* st = (uint8_t*)g_station;
             int ourSlot = st ? SlotOf(st) : -1;
             if (ourSlot >= 0 && ++tick % 100 == 0) radio::LogRattle();
+            static DWORD perfAt;
+            if (GetTickCount() - perfAt > 30000) {
+                perfAt = GetTickCount();
+                int dry, skip; wzspot_glitches(&dry, &skip);
+                long long n = g_hookBlocks.exchange(0), us = g_hookUs.exchange(0), mx = g_hookMaxUs.exchange(0);
+                if (n || dry || skip)
+                    Log("perf: audio thread %.0f us/block avg, %lld us max (%lld blocks); Spotify ran dry %d, skipped ahead %d",
+                        n ? (double)us / n : 0.0, mx, n, dry, skip);
+            }
             if (ourSlot != ourLast) { if (st) Log("station: slot %d", ourSlot); ourLast = ourSlot; }
             bool heard = st && ScanStations();
             if (st) LearnKeys();
