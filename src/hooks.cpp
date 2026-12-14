@@ -202,25 +202,51 @@ namespace
     }
 
     // ------------------------------------------------------------------------------------------- the sound
+    // places (nightclubs, bars): the game's stations that get Spotify too ([places]), found by the Watch thread
+    const int MaxClubs = 256;
+    std::atomic<uint8_t*> g_club[MaxClubs];
+    std::atomic<int> g_clubCount{0};
+
+    int SlotOf(uint8_t* st) { return st ? *(volatile int*)(st + StSlot) : -1; }
+
     void __fastcall HookPull(void* submix)
     {
         g_origPull(submix);
-        uint8_t* st = (uint8_t*)g_station;
-        if (!st || !g_radioS || !g_mixerPtr) return;
-        int slot = *(volatile int*)(st + StSlot);
-        if (slot < 0 || slot > 7) return;
+        if (!g_radioS || !g_mixerPtr) return;
         uint8_t* mixer = *g_mixerPtr;
         if (!mixer) return;
-        uint16_t id = g_radioS[slot];
-        uint8_t* ours = *(uint8_t**)(mixer + SmxArray) + SmxStride * id;
-        if ((uint8_t*)submix != ours) return;
-        float** bufs = (float**)(ours + SmxBufs);
-        int ch = *(int*)(ours + SmxChannels);
+        uint8_t* arr = *(uint8_t**)(mixer + SmxArray);
+        intptr_t off = (uint8_t*)submix - arr;
+        if (!arr || off < 0 || off % SmxStride) return;
+        size_t id = (size_t)off / SmxStride;
+        int slot = -1;
+        for (int s = 0; s < 8; s++) if (g_radioS[s] == id) { slot = s; break; }
+        if (slot < 0) return;
+        // whose sound this Radio_S is: our station (the car's, with the rattle), or a place's station
+        bool car = SlotOf((uint8_t*)g_station) == slot;
+        if (!car) {
+            if (!radio::ClubsOn()) return;
+            bool club = false;
+            int n = g_clubCount.load();
+            for (int i = 0; i < n && !club; i++) club = SlotOf(g_club[i].load()) == slot;
+            if (!club) return;
+        }
+        float** bufs = (float**)((uint8_t*)submix + SmxBufs);
+        int ch = *(int*)((uint8_t*)submix + SmxChannels);
         if (ch < 2 || !bufs[0] || !bufs[1]) return;
-        static float inter[Block * 2];
-        radio::Render(inter, (int)Block);
-        for (size_t i = 0; i < Block; i++) { bufs[0][i] = inter[i * 2]; bufs[1][i] = inter[i * 2 + 1]; }
-        if (!g_injected.exchange(1)) Log("sound: first block written to Radio_S_%d (submix %u, %d channels)", slot, id, ch);
+        // one capture block per mixer block: a new one when a slot comes round again, or after a pause
+        static uint8_t served;
+        static LARGE_INTEGER last, freq;
+        LARGE_INTEGER now; QueryPerformanceCounter(&now);
+        if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+        if ((served & (1 << slot)) || (now.QuadPart - last.QuadPart) * 1000000 / freq.QuadPart > 2500) served = 0;
+        if (!served) radio::NextBlock((int)Block);
+        served |= (uint8_t)(1 << slot);
+        last = now;
+        const float* in = radio::Block(car);
+        for (size_t i = 0; i < Block; i++) { bufs[0][i] = in[i * 2]; bufs[1][i] = in[i * 2 + 1]; }
+        if (car) { if (!g_injected.exchange(1)) Log("sound: first block written to Radio_S_%d (submix %zu, %d channels)", slot, id, ch); }
+        else { static std::atomic<int> once{0}; if (!once.exchange(1)) Log("places: first block written to Radio_S_%d (submix %zu)", slot, id); }
     }
 
     // ------------------------------------------------------------------------------------------- now playing
@@ -441,6 +467,91 @@ namespace
     }
 
     bool InVehicle();
+    uint8_t* PlayerStation();
+
+    // the game's stations: which ones get Spotify in places ([clubs]), and (for the log) when each becomes audible
+    struct Seen { uint8_t* st; uint32_t hash, flags; int slot; bool place; };
+    std::vector<Seen> g_seen;
+    int g_listed = -1;
+    int g_genWas = -1;
+
+    bool ScanStations()       // true when a place's station is audible
+    {
+        uint8_t* radio = g_radioPtr ? *g_radioPtr : nullptr;
+        if (!radio) return false;
+        bool audible = false;
+        __try {
+            int count = *(volatile int*)(radio + RdCount);
+            if (count <= 0 || count > (int)RdCap) return false;
+            uint8_t** arr = (uint8_t**)(radio + RdArray);
+            bool clubsOn = radio::ClubsOn();
+            int gen = radio::PlacesGen();
+            if (count != g_listed || gen != g_genWas) {
+                bool quiet = count == g_listed;          // only the settings changed: no need to list them all again
+                // the list (again): log it, and pick the places' stations
+                g_seen.clear();
+                int n = 0;
+                if (!quiet) Log("stations: %d in the game's list", count);
+                for (int i = 0; i < count; i++) {
+                    uint8_t* st = arr[i];
+                    if (!st) continue;
+                    uint8_t* set = *(uint8_t**)(st + StSettings);
+                    uint32_t hash = 0, flags = 0;
+                    if (set) { memcpy(&hash, set + SetHash, 4); memcpy(&flags, set + SetFlags, 4); }
+                    bool onWheel = (flags & 0x3C) == 0;
+                    bool ours = st == (uint8_t*)g_station;
+                    // places play the hidden stations; locked ones are wheel stations still to unlock, 0x400 ones play
+                    // at loading screens
+                    bool place = !ours && (flags & 0x30) && !(flags & 0x400);
+                    bool club = clubsOn && radio::ClubStation(hash, place);
+                    if (club && n < MaxClubs) g_club[n++] = st;
+                    int slot = SlotOf(st);
+                    g_seen.push_back({ st, hash, flags, slot, place });
+                    if (!quiet) Log("  #%d 0x%08x flags 0x%08x %s%s%s%s", i, hash, flags, onWheel ? "on the wheel" : (flags & 0x30) ? "hidden" : "locked",
+                        ours ? " (ours)" : "", club ? " -> Spotify in places" : "", slot >= 0 ? " (audible now)" : "");
+                }
+                g_clubCount = n;
+                g_listed = count; g_genWas = gen;
+                Log("places: %d station(s) get Spotify", n);
+            }
+            uint8_t* mine = nullptr;
+            for (auto& e : g_seen) {
+                int slot = SlotOf(e.st);
+                bool club = false;
+                for (int i = 0, n = g_clubCount.load(); i < n; i++) if (g_club[i].load() == e.st) { club = true; break; }
+                if (club && slot >= 0) audible = true;
+                if (slot != e.slot) {
+                    if (!mine) mine = PlayerStation();
+                    Log("audible: 0x%08x slot %d -> %d%s%s%s", e.hash, e.slot, slot, e.st == mine ? " [the player's radio]" : "",
+                        e.st == (uint8_t*)g_station ? " [ours]" : "", club ? " [Spotify in places]" : e.place ? " [a place's music]" : "");
+                    e.slot = slot;
+                }
+            }
+        } __except (1) { return false; }
+        return audible;
+    }
+
+    // Ctrl+Shift+C / Ctrl+Shift+X with the game in front: the place music audible now joins / leaves the nightclubs
+    void LearnKeys()
+    {
+        static bool down;
+        HWND fg = GetForegroundWindow();
+        DWORD pid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &pid);
+        bool ctrlShift = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000);
+        bool c = ctrlShift && (GetAsyncKeyState('C') & 0x8000), x = ctrlShift && (GetAsyncKeyState('X') & 0x8000);
+        if (pid != GetCurrentProcessId() || (!c && !x)) { down = false; return; }
+        if (down) return;
+        down = true;
+        uint32_t h[16]; int n = 0;
+        for (auto& e : g_seen) if (e.place && SlotOf(e.st) >= 0 && n < 16) h[n++] = e.hash;
+        if (!n) { Log("learn: no place music audible here, nothing %s", c ? "added" : "removed"); return; }
+        bool had[16] = {};
+        int changed = radio::LearnClubs(h, n, c, had);
+        for (int i = 0; i < n; i++)
+            Log("learn: 0x%08x %s", h[i], c ? (had[i] ? "is already a nightclub" : "joins the nightclubs") : (had[i] ? "leaves the nightclubs" : "was not a nightclub"));
+        Log("learn: %d change(s) written to [places] clubs=", changed);
+    }
 
     DWORD WINAPI Watch(LPVOID)
     {
@@ -516,10 +627,11 @@ namespace
         if (g_origAddList && icon) g_origIcon = (IconFn)Detour(icon, EntryIcon, sizeof EntryIcon, (void*)HookIcon, "IconLookup");
 
         icon::Start(g_base, g_stamp);
-        // tuned in / out: duck Spotify on the speakers while the station plays
-        int last = -2, applied = -1, vehicle = -1, tick = 0;
+        // tuned in / out: duck Spotify on the speakers while the station plays (in the car or in a place)
+        int last = -2, applied = -1, vehicle = -1, tick = 0, ourLast = -2;
         DWORD unduckAt = 0;             // 1: waiting for the pause; else the tick Spotify's volume is given back at
         DWORD changed = 0;
+        bool places = false;
         for (;;) {
             Sleep(100);
             if (g_station) icon::Keep();
@@ -531,23 +643,30 @@ namespace
                 vehicle = inVehicle;
             }
             uint8_t* st = (uint8_t*)g_station;
-            int slot = st ? *(volatile int*)(st + StSlot) : -1;
-            if (slot >= 0 && ++tick % 100 == 0) radio::LogRattle();
-            if (slot != last) {
-                if (st) Log("station: slot %d", slot);
+            int ourSlot = st ? SlotOf(st) : -1;
+            if (ourSlot >= 0 && ++tick % 100 == 0) radio::LogRattle();
+            if (ourSlot != ourLast) { if (st) Log("station: slot %d", ourSlot); ourLast = ourSlot; }
+            bool heard = st && ScanStations();
+            if (st) LearnKeys();
+            static DWORD heardAt;
+            if (heard) heardAt = GetTickCount();
+            bool inPlace = heard || (places && GetTickCount() - heardAt < 3000);   // passing by: no pause for a gap
+            if (inPlace != places) { Log("places: %s", inPlace ? "a place's music is audible: Spotify plays there" : "no place's music audible"); places = inPlace; }
+            int active = (ourSlot >= 0 || inPlace) ? 1 : 0;
+            if (active != last) {
                 // tuned out while Spotify plays through us: keep it ducked until the pause has gone out (below), so
                 // its music does not come back on the speakers for the second Spotify takes to pause
-                if (slot >= 0) { radio::SetListening(true); unduckAt = 0; }
+                if (active) { radio::SetListening(true); unduckAt = 0; }
                 else if (radio::PlayPause() && applied == 1) unduckAt = 1;            // waits for the pause
                 else radio::SetListening(false);
-                last = slot;
+                last = active;
                 changed = GetTickCount();
             }
             if (unduckAt == 1 && GetTickCount() - changed > 3000) unduckAt = GetTickCount();   // no pause went out
             if (unduckAt > 1 && GetTickCount() >= unduckAt) { radio::SetListening(false); unduckAt = 0; }
-            // the radio's on/off (and changing station, leaving the car) plays / pauses Spotify, once the choice has
-            // held for 0.4 s (scrolling through the wheel passes over the station); nothing before the first tune-in
-            int want = slot >= 0 ? 1 : 0;
+            // the radio's on/off (and changing station, leaving the car or the place) plays / pauses Spotify, once the
+            // choice has held for 0.4 s (scrolling through the wheel passes over the station); nothing before the first
+            int want = active;
             if (st && want != applied && (applied >= 0 || want) && GetTickCount() - changed >= 400 && radio::PlayPause()) {
                 wzspot_media_open(L"Spotify");
                 wzspot_media_cmd(want ? 1 : 2);
@@ -571,6 +690,18 @@ namespace
         uint64_t v = 0;
         __try { v = *(volatile const uint64_t*)(radio + 0xF90); } __except (1) { return true; }
         return v != 0;
+    }
+
+    // the station of the player's vehicle radio (section 2: the emitter at g_radio+0xF90, its station at +0x1C0)
+    uint8_t* PlayerStation()
+    {
+        if (!g_radioPtr) return nullptr;
+        uint8_t* radio = *g_radioPtr;
+        if (!radio) return nullptr;
+        __try {
+            uint8_t* e = *(uint8_t* volatile*)(radio + 0xF90);
+            return e ? *(uint8_t* volatile*)(e + 0x1C0) : nullptr;
+        } __except (1) { return nullptr; }
     }
 }
 

@@ -7,6 +7,7 @@
 #include <string>
 #include <cstring>
 #include <cstdio>
+#include <vector>
 #include "radio.h"
 #include "rattle.h"
 #include "eq.h"
@@ -21,6 +22,13 @@ namespace radio
     static std::wstring g_ini;
     static std::atomic<float> g_volume{1.2f};
     static std::atomic<bool> g_playPause{true};
+    static std::atomic<int> g_placesMode{1};          // 0 off, 1 clubs (the listed stations), 2 all places
+    static std::atomic<float> g_clubVolume{1.0f};
+    static std::atomic<int> g_placesGen{0};           // bumped when the places settings change
+    static std::mutex g_clubLock;
+    static std::vector<uint32_t> g_clubList;          // the nightclubs' stations ([places] clubs=)
+    // the nightclub stations learned in game 1.0.2.1 (nightclubs, strip clubs, bars): the default when clubs= is absent
+    static const wchar_t* kClubs = L"0xae41bfee,0x131e8287,0xad6a81fd,0x6a029c7c,0xe1d1c26d,0x8f9989f8,0x9aa7edd0,0x12dbf847,0xca57d81c,0x3ede9fc8,0xd62ab46e,0x399f7ac7,0xc2faf71c,0xa4957f6f";
     static HANDLE g_iniThread;
     static std::atomic<bool> g_stop{false};
 
@@ -68,7 +76,19 @@ namespace radio
 
         "; (Spotify's) keeps its good bass without making the trunk buzz all the time. 0: the old absolute levels.\r\n"
 
-        "adaptive=1\r\n";
+        "adaptive=1\r\n"
+        "\r\n"
+        "[places]\r\n"
+        "; Spotify where the game plays music in places, with no trunk rattle:\r\n"
+        ";   clubs = only in nightclubs (the stations in clubs= below)\r\n"
+        ";   all   = every place with music (nightclubs, bars, shops)\r\n"
+        ";   off   = only the car radio\r\n"
+        "mode=clubs\r\n"
+        "; loudness of Spotify in places (1 = as loud as the station in the car)\r\n"
+        "volume=1.0\r\n"
+        "; the nightclubs' stations (these come with the mod). Inside a nightclub that still plays the game's music, press\r\n"
+        "; Ctrl+Shift+C to add it (Ctrl+Shift+X removes it again); the game keeps no station names, so they are learned.\r\n"
+        "clubs=0xae41bfee,0x131e8287,0xad6a81fd,0x6a029c7c,0xe1d1c26d,0x8f9989f8,0x9aa7edd0,0x12dbf847,0xca57d81c,0x3ede9fc8,0xd62ab46e,0x399f7ac7,0xc2faf71c,0xa4957f6f\r\n";
 
     static float IniFloat(const wchar_t* sec, const wchar_t* key, float def, float lo, float hi)
     {
@@ -100,9 +120,24 @@ namespace radio
         g_rattle.percussive = IniFloat(L"rattle", L"hpss", 1, 0, 1) >= 0.5f;
         g_rattle.grid = IniFloat(L"rattle", L"grid", 1, 0, 1) >= 0.5f;
         g_vehicleOnly = IniFloat(L"rattle", L"vehicleonly", 1, 0, 1) >= 0.5f;
-        Log("settings: volume %.2f, eq %s preamp %.1f [%.1f %.1f %.1f %.1f %.1f %.1f] dB, rattle %s level %.2f hit %.2f maxbpm %.0f adaptive %d hpss %d grid %d vehicleonly %d",
-            (float)g_volume, s.on ? "on" : "off", s.preampDb, s.gainDb[0], s.gainDb[1], s.gainDb[2], s.gainDb[3], s.gainDb[4], s.gainDb[5],
-            g_rattleOn ? "on" : "off", g_rattle.recordedLevel, g_rattle.hitAt, 30.0f / g_rattle.minGap, (int)g_rattle.adaptive, (int)g_rattle.percussive, (int)g_rattle.grid, (int)g_vehicleOnly.load());
+        {
+            wchar_t buf[2048];
+            GetPrivateProfileStringW(L"places", L"mode", L"clubs", buf, 64, g_ini.c_str());
+            g_placesMode = !_wcsicmp(buf, L"all") ? 2 : !_wcsicmp(buf, L"off") || !wcscmp(buf, L"0") ? 0 : 1;
+            g_clubVolume = IniFloat(L"places", L"volume", 1.0f, 0, 4);
+            GetPrivateProfileStringW(L"places", L"clubs", kClubs, buf, 2048, g_ini.c_str());
+            std::vector<uint32_t> list;
+            for (wchar_t* tok = wcstok(buf, L" ,;\t", nullptr); tok; tok = wcstok(nullptr, L" ,;\t", nullptr)) {
+                wchar_t* e; unsigned long v = wcstoul(tok, &e, 16);
+                if (*e || wcslen(tok) < 6 || !v) { Log("settings: [places] clubs: '%ls' is not a station hash, left out", tok); continue; }
+                list.push_back((uint32_t)v);
+            }
+            std::lock_guard<std::mutex> lk(g_clubLock);
+            g_clubList = list;
+            g_placesGen++;
+            const char* m[] = { "off (car only)", "clubs", "all places" };
+            Log("settings: places %s, volume %.2f, %zu nightclub station(s)", m[g_placesMode.load()], (float)g_clubVolume, list.size());
+        }
     }
 
     static FILETIME IniTime()
@@ -176,19 +211,95 @@ namespace radio
         hits = h; kicks = k; off = o;
     }
 
+    static void Gain(float* out, int frames, float v)
+    {
+        if (v == 1.0f) return;
+        for (int i = 0; i < frames * 2; i++) {
+            float x = out[i] * v, a = fabsf(x);
+            if (a > 0.8f) x = copysignf(0.8f + 0.2f * tanhf((a - 0.8f) / 0.2f), x);   // soft knee: never past 1
+            out[i] = x;
+        }
+    }
+
     void Render(float* out, int frames)
     {
         int got = g_started ? wzspot_read(out, frames) : 0;
         if (got < frames) memset(out + (size_t)got * 2, 0, (size_t)(frames - got) * 2 * sizeof(float));
         g_eq.Process(out, frames);
         if (g_rattleOn && !g_rattleForced) g_rattle.Process(out, frames, 2);
-        float v = g_volume;
-        if (v != 1.0f)
-            for (int i = 0; i < frames * 2; i++) {
-                float x = out[i] * v, a = fabsf(x);
-                if (a > 0.8f) x = copysignf(0.8f + 0.2f * tanhf((a - 0.8f) / 0.2f), x);   // soft knee: never past 1
-                out[i] = x;
+        Gain(out, frames, g_volume);
+    }
+
+    // one block of the capture shared by every place that plays it (the mixer thread): the car gets the rattle, the
+    // places do not; the capture and the rattle each advance once per block
+    static const int MaxBlock = 1024;
+    static float g_block[MaxBlock * 2], g_car[MaxBlock * 2], g_place[MaxBlock * 2];
+    static int g_frames;
+    static bool g_carReady, g_placeReady;
+
+    void NextBlock(int frames)
+    {
+        if (frames > MaxBlock) frames = MaxBlock;
+        g_frames = frames;
+        int got = g_started ? wzspot_read(g_block, frames) : 0;
+        if (got < frames) memset(g_block + (size_t)got * 2, 0, (size_t)(frames - got) * 2 * sizeof(float));
+        g_eq.Process(g_block, frames);
+        g_carReady = g_placeReady = false;
+    }
+
+    const float* Block(bool car)
+    {
+        if (car) {
+            if (!g_carReady) {
+                memcpy(g_car, g_block, (size_t)g_frames * 2 * sizeof(float));
+                if (g_rattleOn && !g_rattleForced) g_rattle.Process(g_car, g_frames, 2);
+                Gain(g_car, g_frames, g_volume);
+                g_carReady = true;
             }
+            return g_car;
+        }
+        if (!g_placeReady) {
+            memcpy(g_place, g_block, (size_t)g_frames * 2 * sizeof(float));
+            Gain(g_place, g_frames, g_volume * g_clubVolume);
+            g_placeReady = true;
+        }
+        return g_place;
+    }
+
+    bool ClubsOn() { return g_placesMode != 0; }
+    int PlacesGen() { return g_placesGen; }
+    bool ClubStation(uint32_t hash, bool place)
+    {
+        if (!place) return false;
+        int mode = g_placesMode;
+        if (mode == 2) return true;
+        if (mode == 0) return false;
+        std::lock_guard<std::mutex> lk(g_clubLock);
+        for (uint32_t h : g_clubList) if (h == hash) return true;
+        return false;
+    }
+
+    // Ctrl+Shift+C / X inside a nightclub: the place music playing there joins / leaves clubs= (written to the ini)
+    int LearnClubs(const uint32_t* hashes, int n, bool add, bool* had)
+    {
+        std::vector<uint32_t> list;
+        int changed = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_clubLock);
+            for (int i = 0; i < n; i++) {
+                bool has = false;
+                for (size_t k = 0; k < g_clubList.size(); k++)
+                    if (g_clubList[k] == hashes[i]) { has = true; if (!add) { g_clubList.erase(g_clubList.begin() + k); changed++; } break; }
+                had[i] = has;
+                if (add && !has) { g_clubList.push_back(hashes[i]); changed++; }
+            }
+            list = g_clubList;
+            g_placesGen++;
+        }
+        std::wstring v;
+        for (uint32_t h : list) { wchar_t t[16]; swprintf(t, 16, L"%s0x%08x", v.empty() ? L"" : L",", h); v += t; }
+        WritePrivateProfileStringW(L"places", L"clubs", v.c_str(), g_ini.c_str());
+        return changed;
     }
 
     int Status() { return g_started ? wzspot_status() : 0; }

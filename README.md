@@ -2,9 +2,9 @@
 
 A new radio station for GTA VI running on the [VODKA](https://github.com/skuza-oss/vodka) emulator: it plays
 **your PC's Spotify** in the car, with a Brazilian **trunk-bass rattle** ("grave de porta-malas") that shakes in
-time with the music's bass.
+time with the music's bass, and in **nightclubs** too.
 
-- **A new station.** Spotify is added to the radio wheel; none of the game's stations are replaced.
+- **A new station.** Spotify is added to the radio wheel; none of the wheel's stations are replaced.
 - **Now playing.** The wheel shows the station as **Spotify**, the current song and artist, and the **album cover**
   as the station's icon (the Spotify logo when a song has no cover), updated when the track changes.
 - **Play/pause with the radio.** Tuning in or turning the radio on plays Spotify; switching station or turning the
@@ -17,11 +17,16 @@ time with the music's bass.
   and it stays quiet on vocals and parts with no bass.
 - **Spotify stays quiet on your speakers** while the station is tuned in, and comes back when you switch station or
   leave the car.
+- **Spotify in nightclubs.** Nightclubs, strip clubs and club bars play Spotify instead of their own mix, out of the
+  place's speakers (distance, walls and echo as the game does them), with no trunk rattle. Spotify plays when you
+  walk in and pauses a few seconds after you leave. The mod comes with 14 nightclub stations; one the list misses
+  still plays the game's music: inside it, press **Ctrl+Shift+C** to add it (**Ctrl+Shift+X** removes one). Or set
+  `[places] mode=all` for every place with music (shops, bars) or `mode=off` for the car only.
 
 ## Requirements
 
 - **GTA VI**, the Xbox Series dump, running on **VODKA** (or another emulator that loads `.dll` mods from a `mods`
-  folder next to its exe). Made and tested on VODKA v0.5.5 and v0.6.0 with game version 1.0.2.1. The mod finds what it needs in
+  folder next to its exe). Made and tested on VODKA v0.5.5 to v0.7.1 with game version 1.0.2.1. The mod finds what it needs in
   the game's code by byte patterns, so it also tries other versions; if something is not found, that part is
   turned off (it never guesses) and `spotify-radio.log` says what.
 - **The Spotify desktop app for Windows** (not the web player): the mod captures the sound of `Spotify.exe`.
@@ -56,12 +61,19 @@ On the first start the mod writes `mods\spotify-radio.ini`. Changes apply within
 | `[rattle]` | `tempo` | `1` | 1: find each song's tempo (85-180 BPM), which the grid needs. |
 | `[rattle]` | `adaptive` | `1` | 1: follow the beats relative to the song's own bass. 0: fixed levels (older behaviour). |
 | `[rattle]` | `maxbpm` | `180` | `adaptive=0` only: the fastest tempo it follows, two rattles at least an eighth note apart. |
+| `[places]` | `mode` | `clubs` | Spotify in places: `clubs` = the nightclubs in `clubs`, `all` = every place with music (shops, bars), `off` = the car only. |
+| `[places]` | `volume` | `1.0` | Loudness of Spotify in places, against the station in the car. |
+| `[places]` | `clubs` | 14 stations | The nightclubs' stations (hex). Ctrl+Shift+C / Ctrl+Shift+X in game add / remove the one playing there. |
 
 ## Known limitations
 
 - The station's icon (logo and album covers) needs game version 1.0.2.1; on other versions the icon stays blank and
   everything else still works.
 - Song names use the game's UI font: Latin text is fine, Japanese/Chinese/emoji may not show.
+- Places that play one of the wheel's own stations (some street bars, a radio on a counter) keep it: replacing that
+  station would also change it in every car.
+- The game keeps no names for the places' music, so nightclubs are known by their station (learned in game). Several
+  places can share one station.
 - If the game crashes while the station is on, Spotify may stay quiet on your speakers; the next start of the mod
   gives the volume back (a helper process also does this when the game exits).
 
@@ -85,6 +97,10 @@ On the first start the mod writes `mods\spotify-radio.ini`. Changes apply within
   search give a sixteenth-note grid whose places are weighted by how often this song's onsets land there.
 - **Vehicle only:** the radio's player emitter pointer is set while the player is in a vehicle; the rattle is off
   while it is null.
+- **Places:** the game's places (nightclubs, bars, shops) play hidden stations, ones that are not on the wheel, through
+  their own emitters. While such a station is audible it holds one of the radio's 8 submix slots, and the mod writes
+  Spotify into that slot's `Radio_S` submix as it does for its own station (one capture block per mixer block, shared;
+  the car's copy gets the rattle, the places' copy does not). Stations flagged for loading screens are left alone.
 
 ## Building
 

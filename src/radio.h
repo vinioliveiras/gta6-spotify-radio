@@ -17,4 +17,15 @@ namespace radio
     void SetRattle(bool on);
     void LogRattle();
     bool VehicleOnly();
+    // the mixer's block: NextBlock reads the capture once; Block(true) is the car's sound (rattle), Block(false) the
+    // sound for places (nightclubs, bars: no rattle, [places] volume); both stereo interleaved, valid until the next block
+    void NextBlock(int frames);
+    const float* Block(bool car);
+    bool ClubsOn();            // [places] mode is not off
+    int PlacesGen();           // changes when the places settings change
+    // whether a place's station (`place`: one of the hidden stations places play) gets Spotify: mode all = every
+    // one, mode clubs = the listed nightclub stations
+    bool ClubStation(uint32_t hash, bool place);
+    // adds (or removes) stations to [places] clubs= and writes the ini; returns how many changed
+    int LearnClubs(const uint32_t* hashes, int n, bool add, bool* had);   // had[i]: was listed before
 }
