@@ -218,8 +218,32 @@ namespace icon
     {
         if (!g_on) return;
         TlsReady();
+        // A save load tears the world down: the donor's dictionary is released, and our textures, made under its
+        // key, may go with it. Once the slot is gone we forget them all and make new ones. And a slot that just
+        // appeared is left alone until it has held the same texture for a while: the title's mip streaming still
+        // has work queued on the donor's texture right after it streams in, and that work crashed the title when
+        // it found ours in the slot instead.
+        static uintptr_t seenEntry, seenTex;
+        static DWORD seenSince;
+        uintptr_t e = VaultEntry();
+        if (!e) {
+            if (g_slotEntry || g_iconTex) {
+                g_slotEntry = 0; g_iconTex = g_iconRecord = g_shownTex = g_oldTex = 0;
+                g_ours.clear();
+                std::lock_guard<std::mutex> lk(g_lock);
+                for (auto& c : g_covers) { c.tex = 0; c.hash = 0; }
+                g_want = !g_wantPx.empty() || g_wantLogo;
+                Log("icon: the donor icon's slot was released; our textures are dropped");
+            }
+            seenEntry = 0;
+            return;
+        }
+        uintptr_t cur = Q(e);
+        if (!Ours(cur)) {
+            if (e != seenEntry || cur != seenTex) { seenEntry = e; seenTex = cur; seenSince = GetTickCount(); return; }
+            if (GetTickCount() - seenSince < 4000) return;
+        }
         if (!g_iconTex) {
-            if (!VaultEntry()) return;
             uintptr_t t = CreateOver(g_iconBuf);
             uintptr_t rec = ViewRecord(t);
             if (!t || !rec) { Log("icon: texture %p / view not made; icon off", (void*)t); g_on = false; return; }
@@ -231,15 +255,12 @@ namespace icon
         uintptr_t content = g_shownTex;
         uintptr_t rec = content == g_iconTex ? g_iconRecord : ViewRecord(content);
         if (Retarget(Q(g_iconTex + 0x28), rec)) Log("icon: view -> %s", content == g_iconTex ? "logo" : "cover");
-        uintptr_t e = VaultEntry();
-        if (e) {
-            uintptr_t cur = Q(e);
-            if (e != g_slotEntry || cur != g_iconTex) {
-                if (cur != g_iconTex && !Ours(cur)) g_oldTex = cur;
-                g_slotEntry = e;
-                memcpy((void*)e, &g_iconTex, 8);
-                Log("icon: slot %p: texture %p -> ours", (void*)e, (void*)cur);
-            }
-        } else if (g_slotEntry) { g_slotEntry = 0; Log("icon: the donor icon's slot was released"); }
+        cur = Q(e);
+        if (e != g_slotEntry || cur != g_iconTex) {
+            if (cur != g_iconTex && !Ours(cur)) g_oldTex = cur;
+            g_slotEntry = e;
+            memcpy((void*)e, &g_iconTex, 8);
+            Log("icon: slot %p: texture %p -> ours", (void*)e, (void*)cur);
+        }
     }
 }
