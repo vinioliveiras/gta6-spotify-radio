@@ -18,8 +18,8 @@ time with the music's bass, and in **nightclubs** too.
 - **Spotify stays quiet on your speakers** while the station is tuned in, and comes back when you switch station or
   leave the car.
 - **Spotify in nightclubs.** Nightclubs, strip clubs and club bars play Spotify instead of their own mix, out of the
-  place's speakers (distance, walls and echo as the game does them), with no trunk rattle. Spotify plays when you
-  walk in and pauses a few seconds after you leave. The mod comes with 14 nightclub stations; one the list misses
+  place's speakers (distance, walls and echo as the game does them), with no trunk rattle, while Spotify plays: with
+  Spotify paused or closed they play their own music. The mod never plays or pauses Spotify for a place. The mod comes with 14 nightclub stations; one the list misses
   still plays the game's music: inside it, press **Ctrl+Shift+C** to add it (**Ctrl+Shift+X** removes one). Or set
   `[places] mode=all` for every place with music (shops, bars) or `mode=off` for the car only.
 

@@ -205,6 +205,7 @@ namespace
     // places (nightclubs, bars): the game's stations that get Spotify too ([places]), found by the Watch thread
     const int MaxClubs = 256;
     std::atomic<uint8_t*> g_club[MaxClubs];
+    std::atomic<bool> g_spotifyPlaying{false};   // Spotify's own play state (media session): places follow it
     std::atomic<int> g_clubCount{0};
 
     int SlotOf(uint8_t* st) { return st ? *(volatile int*)(st + StSlot) : -1; }
@@ -225,7 +226,8 @@ namespace
         // whose sound this Radio_S is: our station (the car's, with the rattle), or a place's station
         bool car = SlotOf((uint8_t*)g_station) == slot;
         if (!car) {
-            if (!radio::ClubsOn()) return;
+            // places keep the game's music while Spotify is paused
+            if (!radio::ClubsOn() || !g_spotifyPlaying) return;
             bool club = false;
             int n = g_clubCount.load();
             for (int i = 0; i < n && !club; i++) club = SlotOf(g_club[i].load()) == slot;
@@ -404,6 +406,8 @@ namespace
             Sleep(500);
             t[0] = a[0] = al[0] = 0;
             bool has = wzspot_media_get(t, a, al, sizeof t, &state, &art) && t[0];
+            bool playing = has && state == 3;
+            if (playing != g_spotifyPlaying.exchange(playing)) Log("spotify: %s", playing ? "playing" : "paused (places keep the game's music)");
             std::string T = has ? t : "Spotify", A = has ? a : "Nothing playing";
             if (has && art != lastArt) {
                 lastArt = art;
@@ -632,6 +636,7 @@ namespace
         DWORD unduckAt = 0;             // 1: waiting for the pause; else the tick Spotify's volume is given back at
         DWORD changed = 0;
         bool places = false;
+        int ourLast2 = -1;
         for (;;) {
             Sleep(100);
             if (g_station) icon::Keep();
@@ -651,22 +656,25 @@ namespace
             static DWORD heardAt;
             if (heard) heardAt = GetTickCount();
             bool inPlace = heard || (places && GetTickCount() - heardAt < 3000);   // passing by: no pause for a gap
-            if (inPlace != places) { Log("places: %s", inPlace ? "a place's music is audible: Spotify plays there" : "no place's music audible"); places = inPlace; }
-            int active = (ourSlot >= 0 || inPlace) ? 1 : 0;
+            if (inPlace != places) { Log("places: %s", inPlace ? "a nightclub's music is audible: Spotify plays there while it plays" : "no nightclub's music audible"); places = inPlace; }
+            // Spotify through the game (ducked on the speakers): our station, or a place while Spotify plays there
+            int active = (ourSlot >= 0 || (inPlace && g_spotifyPlaying)) ? 1 : 0;
             if (active != last) {
                 // tuned out while Spotify plays through us: keep it ducked until the pause has gone out (below), so
                 // its music does not come back on the speakers for the second Spotify takes to pause
                 if (active) { radio::SetListening(true); unduckAt = 0; }
-                else if (radio::PlayPause() && applied == 1) unduckAt = 1;            // waits for the pause
+                else if (radio::PlayPause() && applied == 1 && ourSlot < 0 && ourLast2 >= 0) unduckAt = 1;   // waits for the pause
                 else radio::SetListening(false);
                 last = active;
                 changed = GetTickCount();
             }
+            ourLast2 = ourSlot;
             if (unduckAt == 1 && GetTickCount() - changed > 3000) unduckAt = GetTickCount();   // no pause went out
             if (unduckAt > 1 && GetTickCount() >= unduckAt) { radio::SetListening(false); unduckAt = 0; }
-            // the radio's on/off (and changing station, leaving the car or the place) plays / pauses Spotify, once the
-            // choice has held for 0.4 s (scrolling through the wheel passes over the station); nothing before the first
-            int want = active;
+            // the radio's on/off (and changing station, leaving the car) plays / pauses Spotify, once the choice has
+            // held for 0.4 s (scrolling through the wheel passes over the station); nothing before the first tune-in.
+            // Places never play or pause it: they follow Spotify's own state
+            int want = ourSlot >= 0 ? 1 : 0;
             if (st && want != applied && (applied >= 0 || want) && GetTickCount() - changed >= 400 && radio::PlayPause()) {
                 wzspot_media_open(L"Spotify");
                 wzspot_media_cmd(want ? 1 : 2);
