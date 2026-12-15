@@ -692,9 +692,11 @@ namespace
                 perfAt = GetTickCount();
                 int dry, skip; wzspot_glitches(&dry, &skip);
                 long long n = g_hookBlocks.exchange(0), us = g_hookUs.exchange(0), mx = g_hookMaxUs.exchange(0);
+                long long rd, ps; int lvl; wzspot_rates(&rd, &ps, &lvl);
                 if (n || dry || skip)
-                    Log("perf: audio thread %.0f us/block avg, %lld us max (%lld blocks); Spotify ran dry %d, skipped ahead %d",
-                        n ? (double)us / n : 0.0, mx, n, dry, skip);
+                    Log("perf: audio thread %.0f us/block avg, %lld us max (%lld blocks); Spotify ran dry %d, skipped ahead %d; "
+                        "game took %.0f frames/s, Spotify gave %.0f, ring %d",
+                        n ? (double)us / n : 0.0, mx, n, dry, skip, rd / 30.0, ps / 30.0, lvl);
             }
             if (ourSlot != ourLast) { if (st) Log("station: slot %d", ourSlot); ourLast = ourSlot; }
             bool heard = st && ScanStations();
@@ -706,8 +708,36 @@ namespace
             static int carGate = -1;
             int gate = (inPlace && ourSlot >= 0) ? 1 : 0;
             if (gate != carGate) { if (gate) Log("places: our station plays too, so the nightclub keeps the game's music (no echo)"); carGate = gate; }
+            // out of earshot of our station and of every nightclub while Spotify plays: after [places] away seconds
+            // it is paused (kept ducked meanwhile, so it does not come out of the speakers); it plays again when a
+            // nightclub's music is heard, if we paused it
+            static DWORD awaySince = 0;
+            static bool autoPaused = false;
+            float awaySecs = radio::PlacesAway();
+            bool heardSomewhere = ourSlot >= 0 || inPlace;
+            static bool throughGame = false;   // Spotify was heard in the game since it last paused (not just on the PC)
+            if (ourSlot >= 0) autoPaused = false;
+            if (heardSomewhere && g_spotifyPlaying) throughGame = true;
+            if (!g_spotifyPlaying && !awaySince) throughGame = false;
+            if (st && awaySecs > 0 && throughGame && !heardSomewhere && g_spotifyPlaying) {
+                if (!awaySince) awaySince = GetTickCount() | 1;
+                if (GetTickCount() - awaySince >= (DWORD)(awaySecs * 1000)) {
+                    wzspot_media_open(L"Spotify");
+                    wzspot_media_cmd(2);
+                    Log("spotify: pause (out of earshot of the car and the nightclubs for %.0f s)", awaySecs);
+                    autoPaused = true;
+                    throughGame = false;
+                    awaySince = 0;
+                }
+            } else awaySince = 0;
+            if (st && autoPaused && inPlace && ourSlot < 0 && !g_spotifyPlaying) {
+                wzspot_media_open(L"Spotify");
+                wzspot_media_cmd(1);
+                Log("spotify: play (a nightclub's music is heard again)");
+                autoPaused = false;
+            }
             // Spotify through the game (ducked on the speakers): our station, or a place while Spotify plays there
-            int active = (ourSlot >= 0 || (inPlace && g_spotifyPlaying)) ? 1 : 0;
+            int active = (ourSlot >= 0 || (inPlace && g_spotifyPlaying) || awaySince) ? 1 : 0;
             if (active != last) {
                 // tuned out while Spotify plays through us: keep it ducked until the pause has gone out (below), so
                 // its music does not come back on the speakers for the second Spotify takes to pause
@@ -724,6 +754,13 @@ namespace
             // held for 0.4 s (scrolling through the wheel passes over the station); nothing before the first tune-in.
             // Places never play or pause it: they follow Spotify's own state
             int want = ourSlot >= 0 ? 1 : 0;
+            // leaving the car (or the station) where a nightclub's music is audible: Spotify is not paused, it goes
+            // on in the nightclub (crossfaded there); out of earshot it is paused as above ([places] away)
+            if (st && !want && applied == 1 && inPlace && g_spotifyPlaying && GetTickCount() - changed >= 400 && radio::PlayPause()) {
+                Log("places: left our station by a nightclub, so Spotify goes on there");
+                applied = 0;
+                unduckAt = 0;
+            }
             if (st && want != applied && (applied >= 0 || want) && GetTickCount() - changed >= 400 && radio::PlayPause()) {
                 wzspot_media_open(L"Spotify");
                 wzspot_media_cmd(want ? 1 : 2);

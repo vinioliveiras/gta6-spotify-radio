@@ -25,8 +25,9 @@ WZ_API int  wzspot_status(void);
 /* frames of 48 kHz stereo float into out (0 .. frames); never blocks; the caller fills the rest with silence */
 WZ_API int  wzspot_read(float* out, int frames);
 WZ_API long wzspot_last_error(void);                 /* HRESULT of the last capture start (0 ok) */
-WZ_API int  wzspot_buffered(void);
-WZ_API void wzspot_glitches(int* dry, int* skip);   /* times the ring ran dry / skipped ahead since the last call */                   /* frames waiting */
+WZ_API int  wzspot_buffered(void);                   /* frames waiting */
+WZ_API void wzspot_glitches(int* dry, int* skip);   /* times the ring ran dry / skipped ahead since the last call */
+WZ_API void wzspot_rates(long long* read, long long* pushed, int* level);   /* frames read / pushed since the last call, and waiting now */
 WZ_API float wzspot_peak(void);                      /* peak of the last read blocks, then eased down */
 WZ_API unsigned wzspot_target_pid(void);
 /* the app's own speakers: 1 = silent (mode 0: session mute flag, 1: volume 0, 2: DUCK: volume g_duck and the capture scaled back, because the loopback is taken AFTER the session volume: measured, see Docs/decisions), 0 = as it was. Restored on

@@ -24,6 +24,10 @@ time with the music's bass, and in **nightclubs** too.
   `[places] mode=all` for every place with music (shops, bars) or `mode=off` for the car only.
 - **No echo.** While the car's radio plays the Spotify station, nightclubs keep their own music, so driving past one
   doesn't play the same song twice.
+- **Leaving the car by a nightclub** doesn't pause Spotify: it goes on in the nightclub.
+- **Pauses out of earshot.** When neither the car's radio nor any nightclub can be heard, Spotify pauses after a moment
+  (`[places] away`, 2 s; 0 = never) and plays again when a nightclub is heard. Spotify you play on the PC without the
+  game's radio is left alone.
 - **DJ-style crossfade.** A nightclub's music and Spotify cross over (one goes down while the other comes up) over 6
   seconds instead of cutting; `[places] fade` sets the seconds (0 = a cut).
 
@@ -67,6 +71,7 @@ On the first start the mod writes `mods\spotify-radio.ini`. Changes apply within
 | `[rattle]` | `maxbpm` | `180` | `adaptive=0` only: the fastest tempo it follows, two rattles at least an eighth note apart. |
 | `[places]` | `mode` | `clubs` | Spotify in places: `clubs` = the nightclubs in `clubs`, `all` = every place with music (shops, bars), `off` = the car only. |
 | `[places]` | `volume` | `1.0` | Loudness of Spotify in places, against the station in the car. |
+| `[places]` | `away` | `2` | Seconds after the music goes out of earshot (car radio and nightclubs) before Spotify pauses; 0 = never. |
 | `[places]` | `fade` | `6` | Seconds a nightclub's music and Spotify take to cross over (0 = a cut, up to 20). |
 | `[places]` | `clubs` | 14 stations | The nightclubs' stations (hex). Ctrl+Shift+C / Ctrl+Shift+X in game add / remove the one playing there. |
 

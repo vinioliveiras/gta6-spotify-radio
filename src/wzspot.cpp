@@ -241,14 +241,17 @@ static bool g_primed = false;
 static std::atomic<float> g_peak{0.0f};
 static float g_limGain = 0.0f;          // the capture thread's limiter gain (0: not started)
 static std::atomic<DWORD> g_lastSound{0}, g_lastPacket{0};
-// 80 ms to start, drop to 125 ms past 300 ms: the title's mixer pulls in uneven bursts when the game runs slow, and a
-// tighter ring ran dry (a gap, then 40 ms of refill) or skipped ahead
-static const size_t kPrime = 3840, kMax = 14400, kKeep = 6000;
+// 160 ms to start, drop to 250 ms past 600 ms: the title's mixer pulls in uneven bursts when the game runs slow (frame
+// generation, a busy CPU), and an 80 ms ring still ran dry 20-40 times in 30 s (a stutter each time). The delay is
+// not heard on a radio
+static const size_t kPrime = 7680, kMax = 28800, kKeep = 12000;
 static std::atomic<int> g_dry{0}, g_skip{0};
+static std::atomic<long long> g_readFrames{0}, g_pushFrames{0};
 
 static void RingPush(const float* d, size_t frames)
 {
     std::lock_guard<std::mutex> lk(g_ringLock);
+    g_pushFrames += frames;
     size_t cap = g_ring.size() / 2;
     for (size_t i = 0; i < frames; i++) {
         size_t w = (g_rHead + g_rCount) % cap;
@@ -411,19 +414,48 @@ extern "C" int wzspot_read(float* out, int frames)
     size_t cap = g_ring.size() / 2;
     if (g_rCount > kMax) { size_t drop = g_rCount - kKeep; g_rHead = (g_rHead + drop) % cap; g_rCount -= drop; g_skip++; }   // drift: skip ahead
     if (!g_primed) { if (g_rCount < kPrime) return 0; g_primed = true; }
-    size_t n = std::min((size_t)frames, g_rCount);
+    g_readFrames += frames;
+    // clock drift: Spotify's sound comes at the sound card's pace, the title's mixer pulls at its own (slower or
+    // faster when the game runs heavy), so the ring slowly empties or fills. Below the prime level a little less is
+    // taken and stretched over the block (up to 0.5% slower), above 1.5x a little more (up to 0.5% faster): the ring
+    // stays near its level and never runs dry from drift, and 0.5% of pitch is not heard
+    static double acc = 0;
+    double rate = 1.0;
+    if (g_rCount < kPrime) rate = 1.0 - 0.005 * (1.0 - (double)g_rCount / kPrime);
+    else if (g_rCount > kPrime * 3 / 2) rate = 1.0 + 0.005 * std::min(1.0, (double)(g_rCount - kPrime * 3 / 2) / kPrime);
+    acc += frames * rate;
+    size_t take = (size_t)acc;
+    acc -= (double)take;
+    if (take < 1) take = 1;
+    size_t n = std::min(take, g_rCount);
     float pk = 0;
-    for (size_t i = 0; i < n; i++) {
-        size_t r = (g_rHead + i) % cap;
-        out[i * 2] = g_ring[r * 2]; out[i * 2 + 1] = g_ring[r * 2 + 1];
-        pk = std::max(pk, std::max(fabsf(out[i * 2]), fabsf(out[i * 2 + 1])));
+    if (n == take && take != (size_t)frames) {
+        // resample `take` frames to `frames` (linear)
+        for (int i = 0; i < frames; i++) {
+            double x = frames > 1 ? (double)i * (double)(take - 1) / (double)(frames - 1) : 0.0;
+            size_t i0 = (size_t)x; size_t i1 = std::min(i0 + 1, take - 1); float t = (float)(x - (double)i0);
+            size_t r0 = (g_rHead + i0) % cap, r1 = (g_rHead + i1) % cap;
+            out[i * 2] = g_ring[r0 * 2] + (g_ring[r1 * 2] - g_ring[r0 * 2]) * t;
+            out[i * 2 + 1] = g_ring[r0 * 2 + 1] + (g_ring[r1 * 2 + 1] - g_ring[r0 * 2 + 1]) * t;
+            pk = std::max(pk, std::max(fabsf(out[i * 2]), fabsf(out[i * 2 + 1])));
+        }
+        g_rHead = (g_rHead + n) % cap; g_rCount -= n;
+        n = (size_t)frames;
+    } else {
+        n = std::min((size_t)frames, g_rCount);
+        for (size_t i = 0; i < n; i++) {
+            size_t r = (g_rHead + i) % cap;
+            out[i * 2] = g_ring[r * 2]; out[i * 2 + 1] = g_ring[r * 2 + 1];
+            pk = std::max(pk, std::max(fabsf(out[i * 2]), fabsf(out[i * 2 + 1])));
+        }
+        g_rHead = (g_rHead + n) % cap; g_rCount -= n;
     }
-    g_rHead = (g_rHead + n) % cap; g_rCount -= n;
     if (n < (size_t)frames) { g_primed = false; g_dry++; }   // ran dry: refill a little before starting again
     float o = g_peak; g_peak = std::max(pk, o * 0.995f);
     return (int)n;
 }
 extern "C" void wzspot_glitches(int* dry, int* skip) { *dry = g_dry.exchange(0); *skip = g_skip.exchange(0); }
+extern "C" void wzspot_rates(long long* read, long long* pushed, int* level) { *read = g_readFrames.exchange(0); *pushed = g_pushFrames.exchange(0); std::lock_guard<std::mutex> lk(g_ringLock); *level = (int)g_rCount; }
 extern "C" long wzspot_last_error(void) { return g_err; }
 extern "C" int wzspot_buffered(void) { std::lock_guard<std::mutex> lk(g_ringLock); return (int)g_rCount; }
 extern "C" float wzspot_peak(void) { return g_peak; }
