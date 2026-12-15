@@ -6,7 +6,9 @@
 #define NOMINMAX
 #include <windows.h>
 #include <objbase.h>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
@@ -237,14 +239,28 @@ namespace
         for (int s = 0; s < 8; s++) if (g_radioS[s] == id) { slot = s; break; }
         if (slot < 0) return;
         // whose sound this Radio_S is: our station (the car's, with the rattle), or a place's station
-        bool car = SlotOf((uint8_t*)g_station) == slot;
+        int ourSlot = SlotOf((uint8_t*)g_station);
+        bool car = ourSlot == slot;
+        // places: how much of Spotify is mixed over the game's music in this slot (0..1), moved a little each block so
+        // the music crosses over instead of cutting
+        static float fade[8];
+        float mix = 1;
         if (!car) {
-            // places keep the game's music while Spotify is paused
-            if (!radio::ClubsOn() || !g_spotifyPlaying) return;
             bool club = false;
-            int n = g_clubCount.load();
-            for (int i = 0; i < n && !club; i++) club = SlotOf(g_club[i].load()) == slot;
-            if (!club) return;
+            if (radio::ClubsOn()) {
+                int n = g_clubCount.load();
+                for (int i = 0; i < n && !club; i++) club = SlotOf(g_club[i].load()) == slot;
+            }
+            if (!club) { fade[slot] = 0; return; }
+            // places keep the game's music while Spotify is paused, and while our station plays (a car's radio on
+            // Spotify passing a nightclub would play the same song twice, an echo)
+            float want = (g_spotifyPlaying && ourSlot < 0) ? 1.f : 0.f;
+            float secs = radio::PlacesFade();
+            float step = secs > 0 ? (float)Block / (48000.f * secs) : 1.f;
+            float& f = fade[slot];
+            f = f < want ? (std::min)(want, f + step) : (std::max)(want, f - step);
+            if (f <= 0) return;
+            mix = f;
         }
         float** bufs = (float**)((uint8_t*)submix + SmxBufs);
         int ch = *(int*)((uint8_t*)submix + SmxChannels);
@@ -259,7 +275,15 @@ namespace
         served |= (uint8_t)(1 << slot);
         last = now;
         const float* in = radio::Block(car);
-        for (size_t i = 0; i < Block; i++) { bufs[0][i] = in[i * 2]; bufs[1][i] = in[i * 2 + 1]; }
+        if (mix >= 1) for (size_t i = 0; i < Block; i++) { bufs[0][i] = in[i * 2]; bufs[1][i] = in[i * 2 + 1]; }
+        else {
+            // equal-power crossfade between the game's music (already in the buffers) and Spotify
+            float a = sinf(mix * 1.5707963f), b = cosf(mix * 1.5707963f);
+            for (size_t i = 0; i < Block; i++) {
+                bufs[0][i] = in[i * 2] * a + bufs[0][i] * b;
+                bufs[1][i] = in[i * 2 + 1] * a + bufs[1][i] * b;
+            }
+        }
         if (car) { if (!g_injected.exchange(1)) Log("sound: first block written to Radio_S_%d (submix %zu, %d channels)", slot, id, ch); }
         else { static std::atomic<int> once{0}; if (!once.exchange(1)) Log("places: first block written to Radio_S_%d (submix %zu)", slot, id); }
     }
@@ -679,6 +703,9 @@ namespace
             if (heard) heardAt = GetTickCount();
             bool inPlace = heard || (places && GetTickCount() - heardAt < 3000);   // passing by: no pause for a gap
             if (inPlace != places) { Log("places: %s", inPlace ? "a nightclub's music is audible: Spotify plays there while it plays" : "no nightclub's music audible"); places = inPlace; }
+            static int carGate = -1;
+            int gate = (inPlace && ourSlot >= 0) ? 1 : 0;
+            if (gate != carGate) { if (gate) Log("places: our station plays too, so the nightclub keeps the game's music (no echo)"); carGate = gate; }
             // Spotify through the game (ducked on the speakers): our station, or a place while Spotify plays there
             int active = (ourSlot >= 0 || (inPlace && g_spotifyPlaying)) ? 1 : 0;
             if (active != last) {
