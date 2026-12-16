@@ -25,6 +25,7 @@ namespace radio
     static std::atomic<float> g_placesAwayCar{20.0f};  // [places] away_car: seconds out of the car before its radio counts as out of earshot
     static std::atomic<float> g_placesAway{2.0f};  // [places] away: seconds out of earshot before Spotify pauses
     static std::atomic<bool> g_playPause{true};
+    static std::atomic<bool> g_pauseOnExit{true};  // [station] pauseonexit
     static std::atomic<int> g_placesMode{1};          // 0 off, 1 clubs (the listed stations), 2 all places
     static std::atomic<float> g_clubVolume{1.0f};
     static std::atomic<int> g_placesGen{0};           // bumped when the places settings change
@@ -45,6 +46,8 @@ namespace radio
         "; 1: Spotify plays when you tune in the station and pauses when you turn the radio off, change station or\r\n"
         "; leave the car. 0: Spotify keeps playing as it is.\r\n"
         "playpause=1\r\n"
+        "; 1: Spotify pauses when the game closes, if it was playing through the game. 0: it keeps playing.\r\n"
+        "pauseonexit=1\r\n"
         "\r\n"
         "[eq]\r\n"
         "; The station's own equalizer, on the music BEFORE the trunk rattle listens for the bass.\r\n"
@@ -120,6 +123,7 @@ namespace radio
         g_eq.Set(s, (float)WZSPOT_RATE);
         g_volume = IniFloat(L"station", L"volume", 1.15f, 0, 4);
         g_playPause = IniFloat(L"station", L"playpause", 1, 0, 1) >= 0.5f;
+        g_pauseOnExit = IniFloat(L"station", L"pauseonexit", 1, 0, 1) >= 0.5f;
         g_rattleOn = IniFloat(L"rattle", L"on", 1, 0, 1) >= 0.5f;
         g_rattle.recordedLevel = IniFloat(L"rattle", L"level", 2.7f, 0, 4);
         g_rattle.hitAt = IniFloat(L"rattle", L"hit", 0.3f, 0.05f, 1);
@@ -212,6 +216,7 @@ namespace radio
     }
 
     bool PlayPause() { return g_playPause; }
+    bool PauseOnExit() { return g_pauseOnExit; }
 
     void SetRattle(bool on) { g_rattleForced = !on; }
     bool VehicleOnly() { return g_vehicleOnly; }

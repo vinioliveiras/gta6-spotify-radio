@@ -594,6 +594,35 @@ namespace
         Log("learn: %d change(s) written to [places] clubs=", changed);
     }
 
+    // Spotify pauses when the game closes: a small process (rundll32 running this dll's WatchExit) waits for the
+    // game to end and reads this flag, set while Spotify plays through the game
+    static volatile uint8_t* g_exitFlag = nullptr;
+    static void StartExitWatch()
+    {
+        DWORD pid = GetCurrentProcessId();
+        std::wstring name = L"Local\\spotify-radio-exit-" + std::to_wstring(pid);
+        HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 1, name.c_str());
+        if (!map) { Log("exit watch: no shared flag (%lu)", GetLastError()); return; }
+        g_exitFlag = (volatile uint8_t*)MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, 1);
+        if (!g_exitFlag) { Log("exit watch: no shared flag view (%lu)", GetLastError()); return; }
+        HMODULE self = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&StartExitWatch, &self);
+        wchar_t dll[MAX_PATH], sys[MAX_PATH];
+        GetModuleFileNameW(self, dll, MAX_PATH);
+        GetSystemDirectoryW(sys, MAX_PATH);
+        std::wstring exe = std::wstring(sys) + L"\\rundll32.exe";
+        std::wstring cmd = L"\"" + exe + L"\" \"" + dll + L"\",WatchExit " + std::to_wstring(pid);
+        STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi{};
+        for (DWORD flags : { (DWORD)(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB), (DWORD)CREATE_NO_WINDOW }) {
+            if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, flags, nullptr, g_dir.c_str(), &si, &pi)) {
+                CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+                Log("exit watch: started (pid %lu)", pi.dwProcessId);
+                return;
+            }
+        }
+        Log("exit watch: not started (%lu), Spotify is not paused when the game closes", GetLastError());
+    }
+
     DWORD WINAPI Watch(LPVOID)
     {
         // the title is mapped after the mods load: look for it, wait for its code to be in place, find what we use
@@ -608,6 +637,7 @@ namespace
         Log("title: found at %p (build stamp 0x%08x) after %lu ms", g_base, stamp, GetTickCount() - t0);
         static HANDLE once = CreateMutexW(nullptr, FALSE, (L"Local\\spotify-radio-" + std::to_wstring(GetCurrentProcessId())).c_str());
         if (GetLastError() == ERROR_ALREADY_EXISTS) { Log("a second copy of the mod in this process: left off"); return 0; }
+        StartExitWatch();
         radio::Start(g_dir.c_str());
         uint8_t* addList = nullptr;
         DWORD t1 = GetTickCount();
@@ -735,6 +765,7 @@ namespace
             if (carHeard) autoPaused = false;
             if (heardSomewhere && g_spotifyPlaying) throughGame = true;
             if (!g_spotifyPlaying && !awaySince) throughGame = false;
+            if (g_exitFlag) *g_exitFlag = (g_spotifyPlaying && throughGame && radio::PauseOnExit()) ? 1 : 0;
             if (st && awaySecs > 0 && throughGame && !heardSomewhere && g_spotifyPlaying) {
                 if (!awaySince) awaySince = GetTickCount() | 1;
                 if (GetTickCount() - awaySince >= (DWORD)(awaySecs * 1000)) {

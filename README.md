@@ -28,6 +28,8 @@ time with the music's bass, and in **nightclubs** too.
 - **Pauses out of earshot.** When neither the car's radio nor any nightclub can be heard, Spotify pauses after a moment
   (`[places] away`, 2 s; 0 = never) and plays again when a nightclub is heard. Spotify you play on the PC without the
   game's radio is left alone.
+- **Closing the game pauses Spotify** if it was playing through the game (the station or a nightclub); `[station] pauseonexit=0`
+  turns this off.
 - **A parked car's radio** plays on however far you walk, so after `[places] away_car` seconds out of the car (20)
   it counts as out of earshot; Spotify plays again when you get back in.
 - **DJ-style crossfade.** A nightclub's music and Spotify cross over (one goes down while the other comes up) over 6
@@ -61,6 +63,7 @@ On the first start the mod writes `mods\spotify-radio.ini`. Changes apply within
 |---|---|---|---|
 | `[station]` | `volume` | `1.15` | Loudness of the station in the car (1 = as Spotify plays it). Peaks are rounded off, never clipped. |
 | `[station]` | `playpause` | `1` | Play/pause Spotify when the station is tuned in/out or the radio turned on/off. |
+| `[station]` | `pauseonexit` | `1` | Pause Spotify when the game closes (or crashes), if it was playing through the game. |
 | `[eq]` | `on`, `preamp`, `60` … `15000` | flat | The station's own 6-band equalizer (dB, -12 to 12), applied before the rattle listens. |
 | `[rattle]` | `on` | `1` | The trunk rattle on/off. |
 | `[rattle]` | `level` | `2.7` | How loud the rattle is. |
