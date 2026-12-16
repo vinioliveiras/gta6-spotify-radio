@@ -22,6 +22,7 @@ namespace radio
     void NextBlock(int frames);
     const float* Block(bool car);
     bool ClubsOn();            // [places] mode is not off
+    float PlacesAwayCar();     // [places] away_car: seconds out of the car before its radio counts as out of earshot
     float PlacesAway();        // [places] away: seconds out of earshot before Spotify pauses (0 = never)
     float PlacesFade();        // [places] fade: seconds the music takes to cross over (0 = a cut)
     int PlacesGen();           // changes when the places settings change

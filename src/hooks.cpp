@@ -714,9 +714,25 @@ namespace
             static DWORD awaySince = 0;
             static bool autoPaused = false;
             float awaySecs = radio::PlacesAway();
-            bool heardSomewhere = ourSlot >= 0 || inPlace;
+            // a parked car's radio stays in its slot however far away you walk (only quieter): out of the vehicle for
+            // [places] away_car seconds, our station counts as out of earshot
+            static DWORD outSince = 0;
+            bool outOfCar = ourSlot >= 0 && !InVehicle();
+            if (!outOfCar) outSince = 0; else if (!outSince) outSince = GetTickCount() | 1;
+            float carSecs = radio::PlacesAwayCar();
+            bool carHeard = ourSlot >= 0 && !(carSecs > 0 && outSince && GetTickCount() - outSince >= (DWORD)(carSecs * 1000));
+            static bool carWasHeard = false;
+            if (ourSlot >= 0 && carHeard != carWasHeard) { if (!carHeard) Log("station: out of the car for %.0f s, counted as out of earshot", carSecs); }
+            carWasHeard = carHeard;
+            bool heardSomewhere = carHeard || inPlace;
             static bool throughGame = false;   // Spotify was heard in the game since it last paused (not just on the PC)
-            if (ourSlot >= 0) autoPaused = false;
+            if (st && autoPaused && carHeard && !g_spotifyPlaying) {
+                wzspot_media_open(L"Spotify");
+                wzspot_media_cmd(1);
+                Log("spotify: play (back by the car)");
+                autoPaused = false;
+            }
+            if (carHeard) autoPaused = false;
             if (heardSomewhere && g_spotifyPlaying) throughGame = true;
             if (!g_spotifyPlaying && !awaySince) throughGame = false;
             if (st && awaySecs > 0 && throughGame && !heardSomewhere && g_spotifyPlaying) {
@@ -730,7 +746,7 @@ namespace
                     awaySince = 0;
                 }
             } else awaySince = 0;
-            if (st && autoPaused && inPlace && ourSlot < 0 && !g_spotifyPlaying) {
+            if (st && autoPaused && inPlace && !carHeard && !g_spotifyPlaying) {
                 wzspot_media_open(L"Spotify");
                 wzspot_media_cmd(1);
                 Log("spotify: play (a nightclub's music is heard again)");

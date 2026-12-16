@@ -8,6 +8,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <audioclientactivationparams.h>
+#include <avrt.h>
 #include <audiopolicy.h>
 #include <shlobj.h>
 #include <string>
@@ -302,6 +303,9 @@ static bool StartCapture(DWORD pid, IAudioClient** outAc, IAudioCaptureClient** 
 static DWORD WINAPI CapThread(LPVOID)
 {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    // an audio thread's priority (MMCSS "Pro Audio"): with the game busy, a normal thread missed capture packets and
+    // Spotify gave the ring 1-5% less than real time
+    { DWORD task = 0; if (!AvSetMmThreadCharacteristicsW(L"Pro Audio", &task)) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); }
     HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     IAudioClient* ac = nullptr; IAudioCaptureClient* cc = nullptr;
     HANDLE proc = nullptr; DWORD cur = 0, lastTry = 0, lastEnf = 0, lastCheck = 0;
@@ -417,11 +421,11 @@ extern "C" int wzspot_read(float* out, int frames)
     g_readFrames += frames;
     // clock drift: Spotify's sound comes at the sound card's pace, the title's mixer pulls at its own (slower or
     // faster when the game runs heavy), so the ring slowly empties or fills. Below the prime level a little less is
-    // taken and stretched over the block (up to 0.5% slower), above 1.5x a little more (up to 0.5% faster): the ring
+    // taken and stretched over the block (up to 1% slower), above 1.5x a little more (up to 0.5% faster): the ring
     // stays near its level and never runs dry from drift, and 0.5% of pitch is not heard
     static double acc = 0;
     double rate = 1.0;
-    if (g_rCount < kPrime) rate = 1.0 - 0.005 * (1.0 - (double)g_rCount / kPrime);
+    if (g_rCount < kPrime) rate = 1.0 - 0.01 * (1.0 - (double)g_rCount / kPrime);
     else if (g_rCount > kPrime * 3 / 2) rate = 1.0 + 0.005 * std::min(1.0, (double)(g_rCount - kPrime * 3 / 2) / kPrime);
     acc += frames * rate;
     size_t take = (size_t)acc;
