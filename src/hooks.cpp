@@ -487,7 +487,13 @@ namespace
         uint32_t pe; memcpy(&pe, b + 0x3C, 4);
         if (pe > 0x800 || memcmp(b + pe, "PE\0\0", 4)) return false;
         uint16_t machine; uint32_t size; memcpy(&machine, b + pe + 4, 2); memcpy(&size, b + pe + 0x50, 4);
-        return machine == 0x8664 && size >= 0x4000000;
+        if (machine != 0x8664 || size < 0x4000000) return false;
+        // another plugin may map a copy of the host itself (same build stamp): that is not the title
+        static uint32_t hostStamp = [] {
+            uint8_t* h = (uint8_t*)GetModuleHandleW(nullptr); uint32_t hp, s; memcpy(&hp, h + 0x3C, 4); memcpy(&s, h + hp + 8, 4); return s;
+        }();
+        uint32_t stamp; memcpy(&stamp, b + pe + 8, 4);
+        return stamp != hostStamp;
     }
 
     uint8_t* FindTitle(bool full)
