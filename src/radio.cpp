@@ -22,7 +22,7 @@ namespace radio
     static std::wstring g_ini;
     static std::atomic<float> g_volume{1.2f};
     static std::atomic<float> g_placesFade{6.0f};   // [places] fade: seconds of crossfade
-    static std::atomic<float> g_placesAwayCar{20.0f};  // [places] away_car: seconds out of the car before its radio counts as out of earshot
+    static std::atomic<float> g_placesAwayCar{0.0f};  // [places] away_car: seconds out of the car before its radio counts as out of earshot
     static std::atomic<float> g_placesAway{2.0f};  // [places] away: seconds out of earshot before Spotify pauses
     static std::atomic<bool> g_playPause{true};
     static std::atomic<bool> g_pauseOnExit{true};  // [station] pauseonexit
@@ -97,9 +97,9 @@ namespace radio
         "; seconds after the music goes out of earshot (the car radio and every nightclub) before Spotify pauses; it plays again\r\n"
         "; when a nightclub's music is heard (0 = never pauses)\r\n"
         "away=2\r\n"
-        "; seconds out of the car before its radio counts as out of earshot (a parked car's radio plays on however far\r\n"
-        "; you walk; 0 = only when the game stops it)\r\n"
-        "away_car=20\r\n"
+        "; seconds out of the car before its radio counts as out of earshot (0 = never: a parked car's radio plays on, as\r\n"
+        "; the game's own stations do, until the game stops it)\r\n"
+        "away_car=0\r\n"
         "; the nightclubs' stations (these come with the mod). Inside a nightclub that still plays the game's music, press\r\n"
         "; Ctrl+Shift+C to add it (Ctrl+Shift+X removes it again); the game keeps no station names, so they are learned.\r\n"
         "clubs=0xae41bfee,0x131e8287,0xad6a81fd,0x6a029c7c,0xe1d1c26d,0x8f9989f8,0x9aa7edd0,0x12dbf847,0xca57d81c,0x3ede9fc8,0xd62ab46e,0x399f7ac7,0xc2faf71c,0xa4957f6f\r\n";
@@ -142,7 +142,7 @@ namespace radio
             g_clubVolume = IniFloat(L"places", L"volume", 1.0f, 0, 4);
             g_placesFade = IniFloat(L"places", L"fade", 6.0f, 0, 20);
             g_placesAway = IniFloat(L"places", L"away", 2.0f, 0, 600);
-            g_placesAwayCar = IniFloat(L"places", L"away_car", 20.0f, 0, 3600);
+            g_placesAwayCar = IniFloat(L"places", L"away_car", 0.0f, 0, 3600);
             GetPrivateProfileStringW(L"places", L"clubs", kClubs, buf, 2048, g_ini.c_str());
             std::vector<uint32_t> list;
             for (wchar_t* tok = wcstok(buf, L" ,;\t", nullptr); tok; tok = wcstok(nullptr, L" ,;\t", nullptr)) {

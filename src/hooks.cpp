@@ -754,7 +754,10 @@ namespace
             // [places] away_car seconds, our station counts as out of earshot
             static DWORD outSince = 0;
             bool outOfCar = ourSlot >= 0 && !InVehicle();
-            if (!outOfCar) outSince = 0; else if (!outSince) outSince = GetTickCount() | 1;
+            static int outSlot = -1;   // a new slot (tuned in again) starts the count again
+            if (!outOfCar || ourSlot != outSlot) outSince = 0;
+            if (outOfCar && !outSince) outSince = GetTickCount() | 1;
+            outSlot = ourSlot;
             float carSecs = radio::PlacesAwayCar();
             bool carHeard = ourSlot >= 0 && !(carSecs > 0 && outSince && GetTickCount() - outSince >= (DWORD)(carSecs * 1000));
             static bool carWasHeard = false;
